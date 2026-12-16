@@ -22,11 +22,13 @@ try:
     import paths
     CHAT_PATH = paths.CHAT_PATH
     STATE_PATH = paths.STATE_PATH
+    AGENT_PATH = paths.DATA_DIR / "agents.json"
 except Exception:                                              # noqa: BLE001
     _d = Path.home() / ".pixel_agent_office" / "data"
     _d.mkdir(parents=True, exist_ok=True)
     CHAT_PATH = _d / "chat_history.json"
     STATE_PATH = _d / "state.json"
+    AGENT_PATH = _d / "agents.json"
 
 MAX_TURNS = 40          # 직원 1명당 보관할 메시지 수
 
@@ -85,46 +87,149 @@ def load_chats(agents) -> int:
 
 
 # ------------------------------------------------------- 사무실 상태 ----
+def _task(t):
+    return {k: t.get(k) for k in ("id", "title", "priority", "owner", "done", "by", "kind")}
+
+
 def save_state(world, agents) -> bool:
-    def task(t):
-        return {k: t.get(k) for k in ("id", "title", "priority", "owner", "done", "by", "kind")}
+    """사무실의 **모든** 상태를 저장한다 (하나도 빠짐없이)."""
+    def _jsonable(v):
+        if isinstance(v, (str, int, float, bool)) or v is None:
+            return v
+        if isinstance(v, dict):
+            return {str(k): _jsonable(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [_jsonable(x) for x in v]
+        return str(v)
 
     data = {
-        "version": 1,
+        "version": 2,
         "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "tasks": [task(t) for t in getattr(world, "tasks", [])][-200:],
-        "notes": [{"text": n.get("text"), "author": n.get("author")}
-                  for n in getattr(world, "notes", [])][-100:],
-        "meetings": [{"title": m.get("title"), "at": m.get("at"), "who": m.get("who")}
-                     for m in getattr(world, "meetings", [])][-60:],
+        # 업무/회의/메모/티켓/PR/회의록/빌드/작업로그/집중
+        "tasks": [_task(t) for t in getattr(world, "tasks", [])][-300:],
+        "meetings": _jsonable(getattr(world, "meetings", []))[-120:],
+        "notes": _jsonable(getattr(world, "notes", []))[-200:],
+        "tickets": _jsonable(getattr(world, "tickets", []))[-200:],
+        "prs": _jsonable(getattr(world, "prs", []))[-120:],
+        "minutes": _jsonable(getattr(world, "minutes", []))[-120:],
+        "builds": _jsonable(getattr(world, "builds", []))[-120:],
+        "worklog": _jsonable(getattr(world, "worklog", []))[-300:],
+        "focus": _jsonable(getattr(world, "focus", {})),
+        "log": [{"agent": c.agent, "tool": c.tool, "args": _jsonable(c.args), "ok": c.ok,
+                 "msg": c.msg[:400], "at": c.at} for c in getattr(world, "log", [])][-300:],
+        # 사무실 환경
         "coffee": getattr(world, "coffee_level", 78),
+        "server": _jsonable(getattr(world, "server", {})),
+        "plant_water": getattr(world, "plant_water", 0.0),
+        "idea_i": getattr(world, "idea_i", 0),
+        "notice": getattr(world, "notice", ""),
+        "last_task": _jsonable(getattr(world, "last_task", None)),
+        # 번호 카운터 (새 업무가 기존 번호를 덮지 않게)
+        "counters": {
+            "task": getattr(world, "_task_no", 1),
+            "meeting": getattr(world, "_meeting_no", 1),
+            "ticket": getattr(world, "_ticket_no", 431),
+            "pr": getattr(world, "_pr_no", 88),
+            "build": getattr(world, "_build_no", 12),
+        },
+        # 직원 명단(이름/직책/외형)
         "agents": [{"name": a.name, "role": a.role, "look": dict(a.look)} for a in agents],
     }
     return _write(STATE_PATH, data)
 
 
 def load_state(world, agents) -> dict:
-    """업무/메모/회의를 되살린다. 저장된 정보 요약을 돌려준다."""
+    """저장된 사무실 상태를 전부 되살린다."""
     data = _read(STATE_PATH)
     if not data:
         return {}
     try:
-        tasks = data.get("tasks") or []
-        if tasks:
-            world.tasks = tasks
-            world._task_no = max([t.get("id", 0) for t in tasks] + [0]) + 1
-        notes = data.get("notes") or []
-        if notes:
-            world.notes = notes
-        meetings = data.get("meetings") or []
-        if meetings:
-            world.meetings = meetings
+        if isinstance(data.get("tasks"), list) and data["tasks"]:
+            world.tasks = data["tasks"]
+        for key, attr in (("meetings", "meetings"), ("notes", "notes"), ("tickets", "tickets"),
+                          ("prs", "prs"), ("minutes", "minutes"), ("builds", "builds"),
+                          ("worklog", "worklog")):
+            if isinstance(data.get(key), list):
+                setattr(world, attr, data[key])
+        if isinstance(data.get("focus"), dict):
+            world.focus = {int(k) if str(k).isdigit() else k: v for k, v in data["focus"].items()}
+        if isinstance(data.get("server"), dict):
+            world.server.update(data["server"])
         if isinstance(data.get("coffee"), int):
             world.coffee_level = data["coffee"]
+        if isinstance(data.get("plant_water"), (int, float)):
+            world.plant_water = float(data["plant_water"])
+        if isinstance(data.get("idea_i"), int):
+            world.idea_i = data["idea_i"]
+        if isinstance(data.get("notice"), str):
+            world.notice = data["notice"]
+        if data.get("last_task"):
+            world.last_task = data["last_task"]
+        c = data.get("counters") or {}
+        world._task_no = max(int(c.get("task", 1)),
+                             max([t.get("id", 0) for t in world.tasks] + [0]) + 1)
+        world._meeting_no = int(c.get("meeting", 1))
+        world._ticket_no = int(c.get("ticket", 431))
+        world._pr_no = int(c.get("pr", 88))
+        world._build_no = int(c.get("build", 12))
     except Exception:                                          # noqa: BLE001
         pass
-    return {"tasks": len(data.get("tasks") or []), "notes": len(data.get("notes") or []),
-            "saved_at": data.get("saved_at", "")}
+    return {"tasks": len(getattr(world, "tasks", [])), "notes": len(getattr(world, "notes", [])),
+            "meetings": len(getattr(world, "meetings", [])), "saved_at": data.get("saved_at", "")}
+
+
+# ------------------------------------------------------- 직원 상세 정보 ----
+def save_agents(agents) -> bool:
+    """직원 정보(외형·상태·자리·맡은 일)까지 전부 저장."""
+    rows = []
+    for a in agents:
+        rows.append({
+            "idx": a.idx,
+            "name": a.name,
+            "role": a.role,
+            "look": dict(a.look),
+            "state": a.state,
+            "pose": getattr(a, "pose", "stand"),
+            "paused": bool(getattr(a, "paused", False)),
+            "desk": getattr(a.desk, "idx", None) if getattr(a, "desk", None) is not None else None,
+            "home": list(getattr(a, "home", (0, 0))),
+            "pos": [round(getattr(a, "px", 0), 1), round(getattr(a, "py", 0), 1)],
+            "direction": getattr(a, "direction", "down"),
+            "tasks": [_task(t) for t in getattr(a, "tasks", [])][-50:],
+        })
+    return _write(AGENT_PATH, {"version": 2, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                               "count": len(rows), "agents": rows})
+
+
+def load_agents() -> list[dict]:
+    data = _read(AGENT_PATH)
+    rows = data.get("agents") or []
+    return [r for r in rows if isinstance(r, dict) and r.get("look")]
+
+
+def apply_agent_state(agents, rows) -> int:
+    """저장된 직원 상태(일시정지/맡은 일/자세)를 되돌려준다."""
+    by_name = {r.get("name"): r for r in rows}
+    n = 0
+    for a in agents:
+        r = by_name.get(a.name)
+        if not r:
+            continue
+        try:
+            a.paused = bool(r.get("paused"))
+            a.pose = r.get("pose", "stand")
+            if r.get("state"):
+                a.state = r["state"]
+            if isinstance(r.get("tasks"), list):
+                a.tasks = r["tasks"]
+            if isinstance(r.get("home"), list) and len(r["home"]) == 2:
+                a.home = tuple(r["home"])
+            if isinstance(r.get("pos"), list) and len(r["pos"]) == 2:
+                a.px, a.py = float(r["pos"][0]), float(r["pos"][1])
+            n += 1
+        except Exception:                                      # noqa: BLE001
+            continue
+    return n
 
 
 # --------------------------------------------------- 자동 저장 타이머 ----
@@ -140,9 +245,12 @@ class AutoSaver:
     def _signature(self) -> str:
         parts = [f"{len(self.agents)}"]
         for a in self.agents:
-            parts.append(f"{a.name}:{len(getattr(a, 'history', []))}:{a.role}")
-        parts.append(f"{len(getattr(self.world, 'tasks', []))}:{len(getattr(self.world, 'notes', []))}")
-        parts.append(f"{len(getattr(self.world, 'meetings', []))}")
+            parts.append(f"{a.name}:{len(getattr(a, 'history', []))}:{a.role}:{a.state}:{a.pose}")
+        w = self.world
+        parts.append(f"{len(getattr(w, 'tasks', []))}:{len(getattr(w, 'notes', []))}")
+        parts.append(f"{len(getattr(w, 'meetings', []))}:{len(getattr(w, 'tickets', []))}")
+        parts.append(f"{len(getattr(w, 'prs', []))}:{len(getattr(w, 'builds', []))}")
+        parts.append(f"{len(getattr(w, 'log', []))}:{getattr(w, 'coffee_level', 0)}")
         return "|".join(parts)
 
     def tick(self, dt: float, force: bool = False):
@@ -158,5 +266,6 @@ class AutoSaver:
     def save(self):
         save_chats(self.agents)
         save_state(self.world, self.agents)
+        save_agents(self.agents)
         self._sig = self._signature()
         self.last_save = time.strftime("%H:%M:%S")

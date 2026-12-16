@@ -456,21 +456,74 @@ function loadChats(){
   });
   return n;
 }
-/* 사무실 상태(업무/메모/회의) */
+/* 사무실 상태 — 업무/메모/회의/티켓/PR/회의록/빌드/작업로그/집중/서버/카운터 전부 */
 function saveOfficeState(){
-  storeSet('state', {v:1, at:Date.now(),
-    tasks:(WORLD.tasks||[]).slice(-200), notes:(WORLD.notes||[]).slice(-100),
-    meetings:(WORLD.meetings||[]).slice(-60), coffee:WORLD.coffee});
+  storeSet('state', {v:2, at:Date.now(),
+    tasks:(WORLD.tasks||[]).slice(-300), notes:(WORLD.notes||[]).slice(-200),
+    meetings:(WORLD.meetings||[]).slice(-120), tickets:(WORLD.tickets||[]).slice(-200),
+    prs:(WORLD.prs||[]).slice(-120), minutes:(WORLD.minutes||[]).slice(-120),
+    builds:(WORLD.builds||[]).slice(-120), worklog:(WORLD.worklog||[]).slice(-300),
+    focus:WORLD.focus||{}, coffee:WORLD.coffee, plantT:WORLD.plantT||0, ideaI:WORLD.ideaI||0,
+    server:WORLD.server||{}, notice:WORLD.notice||'',
+    counters:{task:WORLD.taskNo, meeting:WORLD.meetingNo, ticket:WORLD.ticketNo,
+              pr:WORLD.prNo, build:WORLD.buildNo}});
+}
+/* 직원 정보(외형·상태·자리·맡은 일) 저장 */
+function saveAgents(){
+  storeSet('agents', {v:2, at:Date.now(), agents: agents.map(a=>({
+    i:a.i, name:a.name, role:a.look.role, look:a.look, state:a.state, pose:a.pose||'stand',
+    paused:!!a.paused, tasks:(a.tasks||[]).slice(-50),
+    desk:(typeof desks!=='undefined') ? desks.indexOf(a.desk) : -1,
+    pos:[Math.round(a.px), Math.round(a.py)], direction:a.direction||'down'
+  }))});
 }
 function loadOfficeState(){
   const d = storeGet('state'); if(!d) return 0;
   try{
     if(Array.isArray(d.tasks) && d.tasks.length){ WORLD.tasks=d.tasks; WORLD.taskNo=(Math.max(0,...d.tasks.map(t=>t.id||0))+1); }
-    if(Array.isArray(d.notes)) WORLD.notes=d.notes;
-    if(Array.isArray(d.meetings)) WORLD.meetings=d.meetings;
+    for(const k of ['notes','meetings','tickets','prs','minutes','builds','worklog']){
+      if(Array.isArray(d[k])) WORLD[k]=d[k];
+    }
+    if(d.focus && typeof d.focus==='object') WORLD.focus=d.focus;
     if(typeof d.coffee==='number') WORLD.coffee=d.coffee;
+    if(typeof d.plantT==='number') WORLD.plantT=d.plantT;
+    if(typeof d.ideaI==='number') WORLD.ideaI=d.ideaI;
+    if(d.server && typeof d.server==='object') Object.assign(WORLD.server,d.server);
+    if(typeof d.notice==='string') WORLD.notice=d.notice;
+    const c=d.counters||{};
+    if(c.task) WORLD.taskNo=Math.max(WORLD.taskNo||1,c.task);
+    if(c.meeting) WORLD.meetingNo=c.meeting;
+    if(c.ticket) WORLD.ticketNo=c.ticket;
+    if(c.pr) WORLD.prNo=c.pr;
+    if(c.build) WORLD.buildNo=c.build;
   }catch(e){}
   return (WORLD.tasks||[]).length;
+}
+
+/* 저장된 직원 명단 복원 (추가한 직원까지) */
+function restoreAgents(){
+  const d = storeGet('agents'); if(!d || !Array.isArray(d.agents) || !d.agents.length) return 0;
+  const rows = d.agents;
+  rows.forEach((r,i)=>{
+    if(!r || !r.look) return;
+    let a = agents.find(x=>x.name===r.name);
+    if(!a && i>=agents.length){
+      const desk = (typeof desks!=='undefined' && desks.length) ? desks[i%desks.length] : null;
+      a = new Agent(agents.length, {...r.look}, desk);
+      agents.push(a);
+    }
+    if(!a) return;
+    try{
+      a.look = {...a.look, ...r.look};
+      a.state = r.state || a.state;
+      a.pose = r.pose || 'stand';
+      a.paused = !!r.paused;
+      a.tasks = Array.isArray(r.tasks) ? r.tasks : [];
+      if(Array.isArray(r.pos) && r.pos.length===2){ a.px=r.pos[0]; a.py=r.pos[1]; a.path=[]; }
+      if(r.direction) a.direction = r.direction;
+    }catch(e){}
+  });
+  return agents.length;
 }
 
 const AI_DEFAULT={provider:'embedded',emb_model:'qwen2.5-0.5b',model:'',key:'',ollama:'http://127.0.0.1:11434',
@@ -561,7 +614,7 @@ class Agent{
   constructor(i,look,desk){
     this.i=i; this.look=look; this.desk=desk;
     this.home=desk? desk.sit : randomWalkable();
-    this.pose='stand';
+    this.pose='stand'; this.paused=false; this.tasks=[];
     const [tx,ty]=randomWalkable();
     this.px=tx*TILE+TILE/2; this.py=ty*TILE+TILE-1;
     this.path=[]; this.state='idle'; this.timer=1+Math.random()*3;
@@ -594,6 +647,7 @@ class Agent{
     else { this.path=[]; this.state='idle'; this.timer=1; }
   }
   next(){
+    if(this.paused){ this.state='sofa'; this.pose='lie'; this.timer=6+Math.random()*4; return; }
     const r=Math.random();
     this.pose='stand';
     if(r<0.40){ this.goTo(this.home,'work'); this.pose='sit'; }
@@ -1125,8 +1179,8 @@ const looks=loadLooks();
 const agents=desks.slice(0,5).map((d,i)=>new Agent(i,looks[i],d));
 let selected=0, chatOpen=false, t=0, chatterT=8, last=performance.now();
 /* 저장된 대화/업무 되살리기 (앱을 나갔다 와도 유지) */
-try{ loadChats(); }catch(e){}
-window.addEventListener('load', ()=>{ try{ loadChats(); loadOfficeState(); }catch(e){} });
+try{ loadChats(); restoreAgents(); }catch(e){}
+window.addEventListener('load', ()=>{ try{ loadChats(); restoreAgents(); loadOfficeState(); }catch(e){} });
 const $=id=>document.getElementById(id);
 
 function toast(msg){
@@ -1160,11 +1214,11 @@ function buildRoster(){
 setInterval(buildRoster,800);
 
 /* 자동 저장: 15초마다, 그리고 앱을 나갈 때 */
-setInterval(()=>{ try{ saveChats(); saveOfficeState(); saveLooks(); }catch(e){} }, 15000);
-window.addEventListener('pagehide', ()=>{ try{ saveChats(); saveOfficeState(); saveLooks(); }catch(e){} });
-document.addEventListener('visibilitychange', ()=>{
-  if(document.visibilityState==='hidden'){ try{ saveChats(); saveOfficeState(); saveLooks(); }catch(e){} }
-});
+function saveAll(){ try{ saveChats(); saveOfficeState(); saveAgents(); saveLooks(); }catch(e){} }
+setInterval(saveAll, 15000);
+window.addEventListener('pagehide', saveAll);
+window.addEventListener('beforeunload', saveAll);
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden') saveAll(); });
 
 /* 사람이 직접 직원을 추가한다 (prompt() 는 WebView 에서 막히므로 자체 모달 사용) */
 function addAgentWith(name, roleIndex){
@@ -1175,7 +1229,7 @@ function addAgentWith(name, roleIndex){
   const desk = (typeof desks!=='undefined' && desks.length) ? desks[i%desks.length] : null;
   const a = new Agent(i, look, desk);
   agents.push(a);
-  try { saveLooks(); saveOfficeState(); } catch(e) {}
+  try { saveLooks(); saveOfficeState(); saveAgents(); } catch(e) {}
   buildRoster();
   toast(`${a.name}(${a.role}) 입사!`);
   try { openChat(agents.length-1); } catch(e) {}
@@ -1579,7 +1633,7 @@ async function send(){
   }
   a.thinking=false; $('send').disabled=false;
   a.history.push({role:'assistant',content:text});
-  try{ saveChats(); saveOfficeState(); }catch(e){}
+  try{ saveChats(); saveOfficeState(); saveAgents(); }catch(e){}
   a.say(text,Math.max(5,Math.min(11,text.length/9)));
   setBadge(src);
   if(chatOpen&&agents[selected]===a) renderLog(); else a.unread=true;

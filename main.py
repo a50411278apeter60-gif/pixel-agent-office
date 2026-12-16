@@ -66,7 +66,16 @@ class Game:
 
         self.world = pygame.Surface((WORLD_W, WORLD_H)).convert()
         self.office = Office()
-        looks = custom.load(agent_count)
+        saved_rows = []
+        try:
+            saved_rows = store.load_agents()
+        except Exception:
+            saved_rows = []
+        if saved_rows:
+            looks = [r["look"] for r in saved_rows]
+            agent_count = len(looks)
+        else:
+            looks = custom.load(agent_count)
         self.agents = make_agents(self.office, looks=looks, count=agent_count)
         self.toolworld = tools.World(self.office, self.agents)
         self.toolworld.ask_fn = lambda m: ai_client.ask(m, wait=6.0)
@@ -94,12 +103,13 @@ class Game:
         # 이미 내려받은 내장 모델이 있으면 앱이 알아서 띄운다
         local_llm.autostart()
 
-        # 저장된 대화/업무 되살리기 (앱을 나갔다 와도 유지)
+        # 저장된 대화/업무/직원 정보 되살리기 (앱을 나갔다 와도 유지)
         try:
             self.chat_restored = store.load_chats(self.agents)
             self.state_restored = store.load_state(self.toolworld, self.agents)
+            self.agents_restored = store.apply_agent_state(self.agents, store.load_agents())
         except Exception:
-            self.chat_restored, self.state_restored = 0, {}
+            self.chat_restored, self.state_restored, self.agents_restored = 0, {}, 0
         self.autosave = store.AutoSaver(self.toolworld, self.agents)
         self.autosave.save()
         try:

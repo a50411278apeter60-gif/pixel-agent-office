@@ -359,6 +359,7 @@ def make_agents(office, looks: list[dict] | None = None, count: int = 5, seed: i
     if looks is None:
         looks = custom.load(count)
     agents = []
-    for i in range(min(count, len(office.desks))):
-        agents.append(Agent(i, looks[i], office.desks[i], office, rng))
+    for i in range(max(0, count)):
+        desk = office.desks[i] if i < len(office.desks) else None    # 자리 없으면 핫데스크
+        agents.append(Agent(i, looks[i % max(1, len(looks))], desk, office, rng))
     return agents
