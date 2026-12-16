@@ -273,6 +273,9 @@
         <div class="chips" id="embModels"></div>
         <div class="bar"><i id="embBar"></i></div>
         <div class="note" id="embStatus">아직 준비되지 않음</div>
+        <button id="embReset" style="margin-top:6px;padding:5px 10px;font-size:11px;border-radius:7px;
+          background:#2a3242;color:#c8d6e6;border:1px solid #3d4a63;cursor:pointer">
+          모델 파일 다시 받기</button>
       <div class="row" style="margin-top:10px;border-top:1px solid #2b3042;padding-top:8px">
         <label>저장 위치 (앱을 나가거나 업데이트해도 유지)</label>
         <div class="note" id="pathsInfo">—</div>
@@ -420,6 +423,17 @@ function storeGet(key){
 }
 function storeSet(key, obj){
   let ok = false;
+  try{
+    let txt = JSON.stringify(obj);
+    if(txt.length > 700000){          /* 브리지/파일 한계 보호: 오래된 대화부터 버린다 */
+      if(obj && obj.agents){
+        Object.keys(obj.agents).forEach(k=>{ obj.agents[k]=(obj.agents[k]||[]).slice(-12); });
+        txt = JSON.stringify(obj);
+      }
+      if(txt.length > 700000) return false;
+    }
+    obj = JSON.parse(txt);
+  }catch(e){}
   try {
     if (PAO_NATIVE && window.PAO.fileWrite) {
       const dir = paoDataDir();
@@ -1214,6 +1228,9 @@ function buildRoster(){
 setInterval(buildRoster,800);
 
 /* 자동 저장: 15초마다, 그리고 앱을 나갈 때 */
+window.addEventListener('error', ev=>{ try{ logErr('window', (ev.message||'')+' @'+(ev.filename||'')+':'+(ev.lineno||0)); }catch(e){} });
+window.addEventListener('unhandledrejection', ev=>{ try{ logErr('promise', (ev.reason&&ev.reason.message)||ev.reason); }catch(e){} });
+
 function saveAll(){ try{ saveChats(); saveOfficeState(); saveAgents(); saveLooks(); }catch(e){} }
 setInterval(saveAll, 15000);
 window.addEventListener('pagehide', saveAll);
@@ -1365,14 +1382,14 @@ function pickOllamaModel(cfg){
 
 /* ------------------- 내장 모델 (앱이 직접 실행 · WASM) ------------------- */
 const EMB_MODELS={
-  'qwen2.5-0.5b':{name:'Qwen2.5 0.5B',mb:469,desc:'빠름 · 모바일 추천',
-    url:'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf'},
-  'smollm2-360m':{name:'SmolLM2 360M',mb:258,desc:'초경량 · 가장 빠름',
-    url:'https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf'},
-  'qwen2.5-1.5b':{name:'Qwen2.5 1.5B',mb:940,desc:'한국어 자연스러움 · PC 추천',
-    url:'https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf'}
+  'qwen3-0.6b':{name:'Qwen3 0.6B',mb:378,ctx:32768,desc:'32K 문맥 · 모바일 추천',
+    url:'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf'},
+  'lfm2-350m':{name:'LFM2 350M',mb:208,ctx:32768,desc:'32K 문맥 · 초경량 · 가장 빠름',
+    url:'https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf'},
+  'qwen3-1.7b':{name:'Qwen3 1.7B',mb:1056,ctx:32768,desc:'32K 문맥 · 성능 최고 · PC 추천',
+    url:'https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf'}
 };
-const EMB_DEFAULT='qwen2.5-0.5b';
+const EMB_DEFAULT='qwen3-0.6b';
 const EMB={inst:null,ready:false,busy:false,progress:0,msg:'아직 준비되지 않음',model:null};
 
 /* 안드로이드 앱(네이티브)에서는 앱이 직접 모델을 내려받아 로컬 서버로 서빙한다.
@@ -1394,6 +1411,48 @@ async function nativeModel(id, M){
     embUI();
   }
   throw new Error('모델 다운로드가 너무 오래 걸립니다');
+}
+
+/* 내장 모델 컨텍스트(기본값 1024)에 맞춰 프롬프트를 잘라 넣는다.
+   길이를 넘기면 llama.cpp 가 abort 하면서 '(ABORT)' 오류가 난다. */
+const EMB_CTX = 4096;            /* 32K 모델을 4K 창으로: 램 절약하면서 문맥 2배 */
+const PROMPT_BUDGET = 4600;      /* 한국어 ≈ 2자/토큰 → 약 2300토큰 */
+const SYS_BUDGET = 640;
+
+function fitMessages(msgs, budget){
+  const sys = msgs.filter(m=>m.role==='system').map(m=>m.content).join(' ').replace(/\s+/g,' ').trim();
+  const rest = msgs.filter(m=>m.role!=='system');
+  const sysText = sys.length > SYS_BUDGET ? sys.slice(0, SYS_BUDGET) : sys;
+  let room = budget - sysText.length;
+  const out = [];
+  for(let i=rest.length-1;i>=0;i--){
+    const m = rest[i];
+    let c = String(m.content||'').replace(/\s+/g,' ').trim();
+    if(!c) continue;
+    const cap = (i===rest.length-1) ? 600 : 200;
+    if(c.length > cap) c = c.slice(0, cap) + '…';
+    if(c.length > room) { if(out.length) break; c = c.slice(0, Math.max(80, room)); }
+    room -= c.length;
+    out.unshift({role: m.role==='assistant'?'assistant':'user', content:c});
+    if(room <= 0) break;
+  }
+  return [{role:'system',content:sysText}, ...out];
+}
+
+/* 오류를 읽기 쉽게 + 파일에 남긴다 (기기에서 원인 확인용) */
+const ERR_LOG = [];
+function logErr(where, msg){
+  const row = {at:new Date().toISOString(), where, msg:String(msg||'').slice(0,400)};
+  ERR_LOG.push(row); if(ERR_LOG.length>30) ERR_LOG.shift();
+  try{ if(PAO_NATIVE && window.PAO.fileWrite){ const d=paoDataDir(); if(d) window.PAO.fileWrite(d+'/errors.json', JSON.stringify(ERR_LOG)); } }catch(e){}
+}
+function friendlyError(msg){
+  const m = String(msg||'');
+  if(/abort|aborted/i.test(m)) return '프롬프트가 모델 한도를 넘어 중단됐어요. 다시 시도하면 짧은 프롬프트로 답합니다.';
+  if(/n_ctx|context|too (long|large)|exceed/i.test(m)) return '대화가 너무 길어요. 대화를 조금 지우거나 모델을 다시 시작해 주세요.';
+  if(/memory|enlarge|alloc|heap/i.test(m)) return '메모리가 부족해요. 더 작은 모델(SmolLM2 360M)을 고르거나 다른 앱을 닫아 주세요.';
+  if(/fetch|network|http|download/i.test(m)) return '모델 파일을 받지 못했어요. 네트워크를 확인하고 다시 시도해 주세요.';
+  return m || '알 수 없는 오류';
 }
 
 function embId(){ const c=loadAI(); return EMB_MODELS[c.emb_model]?c.emb_model:EMB_DEFAULT; }
@@ -1450,6 +1509,8 @@ async function embStart(){
   if(EMB.ready) return true;
   if(EMB.busy) return false;
   EMB.busy=true; EMB.progress=0; EMB.msg='런타임 불러오는 중...'; embUI();
+  /* 이전 모델이 살아 있으면 메모리를 두 배로 쓰게 된다 → 먼저 해제 */
+  if(EMB.inst){ try{ EMB.inst.exit && EMB.inst.exit(); }catch(e){} EMB.inst=null; EMB.ready=false; }
   try{
     if(!window.Wllama){
       try{
@@ -1474,7 +1535,12 @@ async function embStart(){
       EMB.progress=1; EMB.msg=M.name+' 불러오는 중...'; embUI();
     }
     await inst.loadModelFromUrl(srcUrl,{
-      nThreads:1,
+      nThreads: Math.max(1, Math.min(4, (navigator.hardwareConcurrency||2) - 1)),
+      n_ctx: EMB_CTX,
+      n_batch: 256,
+      flash_attn: true,              /* 속도↑ 램↓ */
+      cache_type_k: 'q8_0',          /* KV 캐시 8비트 → 램 절반 */
+      cache_type_v: 'q8_0',
       progressCallback:({loaded,total})=>{
         EMB.progress = total ? loaded/total : 0;
         EMB.msg = `${M.name} ${Math.round(EMB.progress*100)}% (${Math.floor(loaded/1048576)}MB)`;
@@ -1492,10 +1558,26 @@ async function embStart(){
     return true;
   }catch(e){
     EMB.busy=false; EMB.ready=false;
-    EMB.msg='내장 모델 실패: '+((e&&e.message)?e.message:e); embUI();
+    const raw=(e&&e.message)?e.message:e;
+    logErr('embStart', raw);
+    EMB.msg='내장 모델 실패: '+friendlyError(raw); embUI();
     return false;
   }
 }
+async function embResetModel(){
+  try{
+    if(EMB.inst){ try{ EMB.inst.exit && EMB.inst.exit(); }catch(e){} }
+    EMB.inst=null; EMB.ready=false; EMB.busy=false; EMB.progress=0;
+    try{ localStorage.removeItem('pao_emb_prepared'); }catch(e){}
+    if(PAO_NATIVE){ try{ await fetch('/api/model/reset',{method:'POST'}); }catch(e){} }
+    EMB.msg='모델 파일을 지웠습니다. 다시 시작하면 새로 받습니다.'; embUI();
+    toast('모델 파일을 지웠어요');
+  }catch(e){ EMB.msg='초기화 실패: '+friendlyError((e&&e.message)||e); embUI(); }
+}
+document.addEventListener('click', e=>{
+  if(e.target && e.target.id==='embReset'){ e.preventDefault(); embResetModel(); }
+}, true);
+
 function embStop(){
   try{ EMB.inst && EMB.inst.exit && EMB.inst.exit(); }catch(e){}
   EMB.inst=null; EMB.ready=false; EMB.busy=false; EMB.progress=0;
@@ -1509,10 +1591,16 @@ async function embChat(msgs){
     if(!EMB.ready) return null;
   }
   try{
-    /* 모델의 채팅 템플릿을 그대로 쓰면 한글이 깨지지 않는다(직접 프롬프트 조립 금지) */
+    /* 컨텍스트(2048) 안에 들어가도록 프롬프트를 잘라서 넣는다 */
+    let src = msgs;
+    if(String(embId()).startsWith('qwen3')){
+      src = msgs.map(m=>m.role==='system'
+        ? {role:'system', content:String(m.content||'')+' /no_think'} : m);
+    }
+    const fitted = fitMessages(src, PROMPT_BUDGET);
     const out=await EMB.inst.createChatCompletion({
-      messages: msgs.map(m=>({role:(m.role==='assistant'?'assistant':(m.role==='system'?'system':'user')), content:String(m.content||'')})),
-      nPredict: 160,
+      messages: fitted,
+      nPredict: 180,
       sampling:{temp:0.8, top_k:40, top_p:0.95, penalty_repeat:1.2}
     });
     let txt='';
@@ -1525,7 +1613,22 @@ async function embChat(msgs){
     if((txt.match(/\ufffd/g)||[]).length>1) return null;
     return txt||null;
   }catch(e){
-    EMB.msg='생성 실패: '+((e&&e.message)?e.message:e); embUI(); return null;
+    const raw=(e&&e.message)?e.message:e;
+    logErr('embChat', raw);
+    /* 길이/메모리 문제로 abort 되면 아주 짧은 프롬프트로 한 번만 재시도 */
+    if(/abort|aborted|n_ctx|context|too (long|large)|exceed|memory|enlarge|alloc/i.test(String(raw))){
+      try{
+        const last=(msgs.filter(m=>m.role!=='system').slice(-1)[0]||{content:''}).content;
+        const tiny=[{role:'system',content:'한국어 존댓말로 1~2문장으로 답한다.'},
+                    {role:'user',content:String(last||'').slice(0,180)}];
+        const out2=await EMB.inst.createChatCompletion({messages:tiny, nPredict:70,
+          sampling:{temp:0.8, top_k:40, top_p:0.95, penalty_repeat:1.15}});
+        let t2=(out2&&out2.choices&&out2.choices[0]&&out2.choices[0].message&&out2.choices[0].message.content)||'';
+        t2=fromL1(t2).replace(/<\|im_end\|>[\s\S]*$/,'').trim();
+        if(t2) { EMB.msg='내장 모델 준비 완료 · '+embName(); embUI(); return t2; }
+      }catch(e2){ logErr('embChat-retry', (e2&&e2.message)||e2); }
+    }
+    EMB.msg='생성 실패: '+friendlyError(raw); embUI(); return null;
   }
 }
 

@@ -48,23 +48,24 @@ _HF = "https://huggingface.co"
 
 # id -> (표시 이름, 파일명, URL, 대략 크기(MB), 설명)
 MODELS = {
-    "qwen2.5-1.5b": (
-        "Qwen2.5 1.5B", "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-        f"{_HF}/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-        940, "한국어 자연스러움 · 추천",
+    # 32K 컨텍스트 · Q4_K_M(4비트) · KV 캐시 q8 → 같은 램으로 문맥을 8배 넓힌다
+    "qwen3-1.7b": (
+        "Qwen3 1.7B", "Qwen3-1.7B-Q4_K_M.gguf",
+        f"{_HF}/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+        1056, "32K 문맥 · 성능 최고 · PC 추천",
     ),
-    "qwen2.5-0.5b": (
-        "Qwen2.5 0.5B", "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        f"{_HF}/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        469, "빠름 · 저사양",
+    "qwen3-0.6b": (
+        "Qwen3 0.6B", "Qwen3-0.6B-Q4_K_M.gguf",
+        f"{_HF}/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+        378, "32K 문맥 · 가볍고 똑똑 · 모바일 추천",
     ),
-    "smollm2-360m": (
-        "SmolLM2 360M", "SmolLM2-360M-Instruct-Q4_K_M.gguf",
-        f"{_HF}/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf",
-        258, "초경량 · 가장 빠름",
+    "lfm2-350m": (
+        "LFM2 350M", "LFM2-350M-Q4_K_M.gguf",
+        f"{_HF}/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf",
+        208, "32K 문맥 · 초경량 · 가장 빠름",
     ),
 }
-DEFAULT_MODEL = "qwen2.5-1.5b"
+DEFAULT_MODEL = "qwen3-1.7b"
 
 # (system, machine) -> (파일명, 압축형식)
 RUNTIMES = {
@@ -248,9 +249,10 @@ def _health(port: int, timeout: float = 1.0) -> bool:
 
 
 def _threads() -> int:
-    """속도 우선: 코어-1 (최소 2, 최대 8)."""
+    """속도 우선: 물리 코어 수(최소 2, 최대 12). 논리 코어를 다 쓰면 오히려 느려진다."""
     n = os.cpu_count() or 4
-    return max(2, min(8, n - 1 if n > 2 else 2))
+    phys = n // 2 if n >= 8 else n          # 하이퍼스레딩 환경 보정
+    return max(2, min(12, phys))
 
 
 def _warmup() -> None:
@@ -271,12 +273,23 @@ def _warmup() -> None:
         pass
 
 
+def resolve_model(model_id: str | None = None) -> str:
+    """저장된 모델 id 를 현재 카탈로그에 맞춰 정규화한다."""
+    for cand in (model_id, STATE.get("model"), DEFAULT_MODEL):
+        if cand and cand in MODELS:
+            return cand
+    return DEFAULT_MODEL
+
+
 def _boot(model_id: str | None = None):
     global _proc, _port, _llm
     try:
         if model_id:
             _set(model=model_id)
         mid = STATE["model"]
+        if mid not in MODELS:                 # 예전 모델 이름(qwen2.5 등) → 새 기본값
+            mid = DEFAULT_MODEL
+            _set(model=mid)
         # 1) llama-cpp-python 이 있으면 프로세스 없이 인프로세스로
         path = ensure_model(mid)
         if not path:
@@ -285,7 +298,8 @@ def _boot(model_id: str | None = None):
             from llama_cpp import Llama  # type: ignore
 
             _set(state="starting", progress=1.0, message="모델 메모리에 올리는 중")
-            _llm = Llama(model_path=path, n_ctx=1536, n_batch=256, n_threads=_threads(), verbose=False)
+            _llm = Llama(model_path=path, n_ctx=CTX_TOKENS, n_batch=512, n_threads=_threads(),
+                         verbose=False)
             _warmup()
             _set(state="ready", progress=1.0, engine="llama-cpp-python",
                  message=f"내장 모델 준비 완료 · {MODELS[mid][0]}")
@@ -305,7 +319,9 @@ def _boot(model_id: str | None = None):
         if platform.system() == "Linux":
             env["LD_LIBRARY_PATH"] = rdir + (":" + env.get("LD_LIBRARY_PATH", "")
                                              if env.get("LD_LIBRARY_PATH") else "")
-        cmd = [binary, "-m", path, "-c", "1536", "-b", "256", "-t", str(_threads()),
+        cmd = [binary, "-m", path, "-c", str(CTX_TOKENS), "-b", "512", "-ub", "512",
+               "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+               "-t", str(_threads()),
                "--host", "127.0.0.1", "--port", str(port), "--no-webui"]
         os.makedirs(APP_DIR, exist_ok=True)
         log = open(LOG_PATH, "ab")
@@ -385,9 +401,57 @@ def wait_ready(seconds: float = 0.0) -> bool:
     return _ready.wait(seconds)
 
 
+def _no_think(messages: list[dict]) -> list[dict]:
+    """Qwen3 사고 모드 끄기: 시스템 메시지에 /no_think 를 붙인다."""
+    out = []
+    for m in messages:
+        if m.get("role") == "system":
+            out.append({"role": "system", "content": (m.get("content") or "") + " /no_think"})
+        else:
+            out.append(m)
+    if not any(m.get("role") == "system" for m in out):
+        out.insert(0, {"role": "system", "content": "/no_think"})
+    return out
+
+
+CTX_TOKENS = 8192          # 32K 지원 모델을 8K 창으로 사용 (램 절약 + 충분한 문맥)
+PROMPT_CHARS = 6000        # 한국어 ≈ 2자/토큰 → 약 3000토큰
+
+
+def fit_messages(messages: list[dict], budget: int = PROMPT_CHARS) -> list[dict]:
+    """컨텍스트를 넘지 않도록 system + 최근 대화만 남긴다."""
+    sys_parts = [str(m.get("content") or "") for m in messages if m.get("role") == "system"]
+    sys_text = " ".join(" ".join(sys_parts).split())[:520]
+    rest = [m for m in messages if m.get("role") != "system"]
+    room = budget - len(sys_text)
+    out: list[dict] = []
+    for i in range(len(rest) - 1, -1, -1):
+        m = rest[i]
+        content = " ".join(str(m.get("content") or "").split())
+        if not content:
+            continue
+        cap = 600 if i == len(rest) - 1 else 200
+        if len(content) > cap:
+            content = content[:cap] + "…"
+        if len(content) > room:
+            if out:
+                break
+            content = content[:max(80, room)]
+        room -= len(content)
+        role = "assistant" if m.get("role") == "assistant" else "user"
+        out.insert(0, {"role": role, "content": content})
+        if room <= 0:
+            break
+    return [{"role": "system", "content": sys_text}] + out
+
+
 def chat(messages: list[dict], max_tokens: int = 120, temperature: float = 0.8,
          wait: float = 0.0) -> str | None:
     """내장 모델로 답변 생성. 준비 전이면 (필요 시 기다렸다가) None."""
+    messages = fit_messages(messages)
+    mid = (STATE.get("model") or DEFAULT_MODEL)
+    if mid.startswith("qwen3"):
+        messages = _no_think(messages)
     if not is_ready():
         if has_model():
             start()

@@ -121,6 +121,17 @@ public class LocalServer {
             sendAsset(out, route.substring(1), contentType(route));
         } else if (route.equals("/api/model/status")) {
             sendJson(out, statusJson());
+        } else if (route.equals("/api/model/reset")) {
+            try {
+                File f = modelFile();
+                if (f.exists()) f.delete();
+                File part = new File(modelDir(), MODEL_FILE + ".part");
+                if (part.exists()) part.delete();
+                state = "idle"; done = 0; total = 0; message = "";
+                sendText(out, 200, "{\"ok\":true}");
+            } catch (Exception e) {
+                sendText(out, 200, "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}");
+            }
         } else if (route.equals("/api/model/fetch")) {
             Map<String, String> p = parseQuery(query);
             String name = p.containsKey("name") ? p.get("name") : "model";
@@ -149,13 +160,35 @@ public class LocalServer {
 
     public File modelFile() { return new File(modelDir(), MODEL_FILE); }
 
+    private File modelIdFile() { return new File(modelDir(), "model.id"); }
+
+    private String savedModelId() {
+        try {
+            File f = modelIdFile();
+            if (!f.exists()) return "";
+            byte[] b = new byte[(int) f.length()];
+            FileInputStream in = new FileInputStream(f);
+            in.read(b); in.close();
+            return new String(b, "UTF-8").trim();
+        } catch (Exception e) { return ""; }
+    }
+
+    private void writeModelId(String id) {
+        try {
+            FileOutputStream out = new FileOutputStream(modelIdFile());
+            out.write(String.valueOf(id).getBytes("UTF-8"));
+            out.close();
+        } catch (Exception ignored) { }
+    }
+
     private String statusJson() {
         File f = modelFile();
         boolean ready = f.exists() && f.length() > 1024 * 1024;
         String st = ready ? "ready" : state;
         return "{\"state\":\"" + st + "\",\"progress\":" + (ready ? 1.0 : progress())
                 + ",\"done\":" + (ready ? f.length() : done) + ",\"total\":" + total
-                + ",\"name\":\"" + currentName + "\",\"message\":\"" + esc(message) + "\"}";
+                + ",\"name\":\"" + currentName + "\",\"size\":" + (f.exists() ? f.length() : 0)
+                + ",\"message\":\"" + esc(message) + "\"}";
     }
 
     private double progress() {
@@ -166,7 +199,16 @@ public class LocalServer {
 
     private synchronized void startDownload(final String name, final String url) {
         if ("downloading".equals(state)) return;
-        if (modelFile().exists() && modelFile().length() > 1024 * 1024) { state = "ready"; return; }
+        /* 모델을 바꿨으면 기존 파일을 버리고 새로 받는다 */
+        if (modelFile().exists() && modelFile().length() > 1024 * 1024) {
+            String saved = savedModelId();
+            if (saved.isEmpty() || saved.equals(String.valueOf(name))) {
+                if (saved.isEmpty()) writeModelId(String.valueOf(name));
+                state = "ready";
+                return;
+            }
+            try { modelFile().delete(); } catch (Exception ignored) { }
+        }
         state = "downloading";
         message = "";
         done = 0; total = 0;
@@ -204,9 +246,15 @@ public class LocalServer {
             fos.flush();
             fos.close();
             is.close();
+            /* 잘린 파일을 ready 로 올리면 모델 로드/생성이 (ABORT) 로 죽는다 */
+            if (total > 0 && done != total) {
+                throw new IOException("다운로드가 중간에 끊겼습니다 (" + done + "/" + total + " bytes)");
+            }
+            if (tmp.length() < 1024 * 1024) throw new IOException("모델 파일이 너무 작습니다: " + tmp.length());
             File dst = modelFile();
             if (dst.exists()) dst.delete();
             if (!tmp.renameTo(dst)) throw new IOException("파일 저장 실패");
+            writeModelId(name);
             state = "ready";
         } catch (Exception e) {
             state = "error";
