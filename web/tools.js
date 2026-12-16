@@ -1,0 +1,1049 @@
+/* =========================================================================
+   tools.js — AI 직원 도구 50개 (웹 버전)
+   · 파이썬 tools.py + tool_agent.py 를 그대로 이식
+   · 도구는 진짜로 사무실 상태를 바꾼다 (이동/말풍선/보드/빌드/서버/커피)
+   · 모델이 없어도 규칙 기반 계획으로 100% 동작, 모델이 있으면 JSON 으로 추가 호출
+   ========================================================================= */
+
+const WORLD = {
+  tasks: [], meetings: [], notes: [], tickets: [], prs: [], minutes: [],
+  builds: [], worklog: [], focus: {}, log: [],
+  coffee: 78, plantT: 0, ideaI: 0,
+  server: { up: true, load: 21, restarts: 0, version: '1.4.2' },
+  notice: '', noticeT: 0, t: 0,
+  taskNo: 1, meetingNo: 1, ticketNo: 431, prNo: 88, buildNo: 12,
+  seeded: false
+};
+const CAT_DESC = {
+  '이동': '직원을 실제로 걸어가게 만든다 (A* 길찾기)',
+  '대화': '말풍선 · 귓속말 · 전원 공지 · 동료 AI 호출',
+  '업무': '업무 보드 · 메모 · 집중 타이머',
+  '회의': '회의 예약 · 참석 · 회의록',
+  '개발': '빌드 · 테스트 · 배포 · PR · 서버',
+  '휴식': '커피 · 휴식 · 화분',
+  '정보': '시각 · 현황 · 직원 · 계산'
+};
+const PRIORITIES = ['낮음', '보통', '높음', '긴급'];
+const MOODS = ['평온', '집중', '신남', '피곤', '짜증', '뿌듯'];
+
+/* ------------------------------- 유틸 ------------------------------- */
+const pad2 = n => String(n).padStart(2, '0');
+const nowHM = () => { const d = new Date(); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+const rnd = (a, b) => a + Math.random() * (b - a);
+const rint = (a, b) => Math.floor(rnd(a, b + 1));
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const norm = s => String(s == null ? '' : s).replace(/\s+/g, '').toLowerCase();
+
+function findAgent(who, caller) {
+  if (who == null || ['', '나', 'me', 'self', '본인'].includes(norm(who))) return caller || null;
+  const key = norm(who);
+  const cands = [key];
+  for (const suf of ['에게', '한테', '님', '씨', '이', '가', '은', '는', '야', '아', '도', '만']) {
+    if (key.endsWith(suf) && key.length > suf.length) cands.push(key.slice(0, -suf.length));
+  }
+  for (const c of cands) for (const a of agents) if (norm(a.name) === c) return a;
+  for (const c of cands) for (const a of agents) if (c && norm(a.name).startsWith(c)) return a;
+  for (const c of cands) for (const a of agents) if (c.length >= 2 && norm(a.role).includes(c)) return a;
+  return null;
+}
+function findAgentIn(text) {
+  const t = String(text || '');
+  for (const a of agents) if (a.name && t.includes(a.name)) return a;
+  for (const a of agents) if (a.name && a.name.length > 1 && t.includes(a.name.slice(0, -1))) return a;
+  return null;
+}
+const agentTile = a => [Math.floor(a.px / TILE), Math.floor(a.py / TILE)];
+function walkTo(a, tile, state) {
+  if (!a || !tile) return false;
+  a.goTo(tile, state || 'walk');
+  return true;
+}
+function firstNum(t) { const m = String(t).match(/(\d+(?:\.\d+)?)/); return m ? Number(m[1]) : null; }
+const JUNK = new Set(['이', '가', '은', '는', '을', '를', '해', '줘', '좀', '해줘', 'pr', 'pr 올려',
+  '올려', '빌드', '배포', '테스트', '회의', '메모', '티켓', '계산', '공지', '말해']);
+
+function stripTriggers(text, w) {
+  let t = String(text || '');
+  for (const pat of [/^(할 ?일|태스크|업무)\s*(로|을|를|:)?\s*/,
+    /(추가|등록|만들어|생성|해줘|해|줘|좀|부탁해|이라고|라고|로)\s*$/,
+    /^(메모|노트|기록)\s*(로|을|를|:)?\s*/,
+    /^(?:회의록|회의|공지|말해|외쳐|라고|이라고)\s*/]) t = t.replace(pat, '').trim();
+  for (const a of agents) if (a.name && t.includes(a.name)) t = t.split(a.name).join(' ');
+  t = t.replace(/(에게|한테|님|씨|이|가|은|는|을|를)\s*/g, ' ');
+  t = t.replace(/\s*(칭찬해줘|칭찬해|칭찬|공지해|공지|말해줘|찾아|검색해)\s*/g, ' ');
+  t = t.replace(/\s*['"“”‘’]?\s*(?:이)?라고\s*(?:말해|말)?\s*$/g, ' ');
+  t = t.replace(/^\s*['"“”‘’]+|['"“’‘]+\s*$/g, ' ');
+  t = t.replace(/\s+/g, ' ').trim().replace(/^['"“”‘’\[\](){}.,!?]+|['"“”‘’\[\](){},.!?]+$/g, '');
+  if (JUNK.has(t.toLowerCase())) return '';
+  return t.slice(0, 60);
+}
+
+/* ------------------------------ 도구 구현 ------------------------------ */
+const RUN = {
+  /* ---- 이동 ---- */
+  move_to_desk(a) { walkTo(a, a.home, 'work'); a.say('자리로 돌아갑니다 💻'); return { ok: true, msg: `${a.name}이(가) 책상으로 복귀했어요.` }; },
+  move_to_coffee(a) { walkTo(a, coffeePoint(), 'coffee'); a.say('커피 타러 갑니다 ☕'); return { ok: true, msg: `${a.name}이(가) 커피 머신으로 이동했어요.` }; },
+  move_to_meeting(a) { walkTo(a, meetingPoint(), 'meeting'); a.say('회의실로 이동합니다 🚶'); return { ok: true, msg: `${a.name}이(가) 회의실로 이동했어요.` }; },
+  move_to_agent(a, x) {
+    const t = findAgent(x.agent, null);
+    if (!t || t === a) return { ok: false, msg: '그 직원을 찾지 못했어요.' };
+    walkTo(a, nearestWalkable(agentTile(t)), 'walk');
+    a.say(`${t.name}님 옆으로 갑니다 👋`);
+    return { ok: true, msg: `${a.name}이(가) ${t.name} 옆으로 이동했어요.` };
+  },
+  wander(a) { walkTo(a, randomWalkable(), 'walk'); a.say('잠깐 사무실 한 바퀴 돌아볼게요.'); return { ok: true, msg: `${a.name}이(가) 사무실을 배회 중이에요.` }; },
+  go_to_xy(a, x) {
+    let gx = Math.max(1, Math.min(COLS - 2, Math.round(x.x || 12)));
+    let gy = Math.max(2, Math.min(ROWS - 2, Math.round(x.y || 8)));
+    if (!walkable(gx, gy)) [gx, gy] = nearestWalkable([gx, gy]);
+    walkTo(a, [gx, gy], 'walk');
+    return { ok: true, msg: `${a.name}이(가) (${gx}, ${gy}) 로 이동 중이에요.` };
+  },
+
+  /* ---- 대화 ---- */
+  say(a, x) { const t = x.text || '안녕하세요!'; a.say(t, 8); return { ok: true, msg: `${a.name}: “${t}”` }; },
+  whisper(a, x) {
+    const t = findAgent(x.agent, null);
+    if (!t) return { ok: false, msg: '대상 직원을 찾지 못했어요.' };
+    const msg = x.text || '잠깐 얘기 좀 할 수 있어요?';
+    t.say(`(속닥) ${msg}`, 7);
+    return { ok: true, msg: `${a.name} → ${t.name} 귓속말: “${msg}”` };
+  },
+  broadcast(a, x) {
+    const t = x.text || '다들 잠깐 손 비워주세요!';
+    agents.forEach(g => g.say(`📢 ${t}`, 8));
+    WORLD.notice = `📢 ${t}`; WORLD.noticeT = 6;
+    return { ok: true, msg: `전원 공지: “${t}” (${agents.length}명)` };
+  },
+  async ask_colleague(a, x) {
+    const t = findAgent(x.agent, null);
+    if (!t || t === a) return { ok: false, msg: '물어볼 동료를 찾지 못했어요.' };
+    const q = x.question || '지금 뭐 하고 있어요?';
+    a.say(`${t.name}님, ${q}`, 5);
+    let reply = '';
+    try {
+      const r = await askAI([{ role: 'system', content: `너는 픽셀 오피스의 ${t.name}(${t.role})이다. 성격: ${t.persona}. 동료 ${a.name}의 질문에 한국어 존댓말 1~2문장으로 답한다.` },
+        { role: 'user', content: q }], q);
+      reply = (r.text || '').trim();
+    } catch (e) { reply = ''; }
+    if (!reply || reply.length > 200) reply = pick(['지금 확인해볼게요!', '그건 제가 보고 있을게요.', '조금만 기다려 주세요, 거의 다 됐어요.']);
+    t.say(reply, 9);
+    return { ok: true, msg: `${t.name}: “${reply}”` };
+  },
+  set_mood(a, x) {
+    const m = MOODS.includes(x.mood) ? x.mood : '평온';
+    a.mood = m;
+    const face = { 평온: '😌', 집중: '🧠', 신남: '😄', 피곤: '😪', 짜증: '😤', 뿌듯: '😎' }[m];
+    a.say(`기분 ${m} ${face}`, 5);
+    return { ok: true, msg: `${a.name}의 기분이 '${m}' 이(가) 되었어요.` };
+  },
+  compliment(a, x) {
+    const t = findAgent(x.agent, null) || a;
+    const msg = x.text || '오늘 작업 정말 깔끔했어요!';
+    t.mood = '뿌듯';
+    t.say(`칭찬 감사합니다! ${pick(['힘이 나네요 😊', '더 잘할게요!', '뿌듯하네요 ✨'])}`, 7);
+    return { ok: true, msg: `${a.name} → ${t.name} 칭찬: “${msg}”` };
+  },
+
+  /* ---- 업무 ---- */
+  create_task(a, x) {
+    const title = (x.title || '').trim() || '새 업무';
+    const t = { id: WORLD.taskNo++, title: title.slice(0, 40), priority: x.priority || '보통', owner: a.name, done: false };
+    WORLD.tasks.push(t);
+    a.say(`할 일 추가: ${t.title} (${t.priority})`);
+    return { ok: true, msg: `할 일 #${t.id} '${t.title}' 추가했어요. (${t.priority})` };
+  },
+  list_tasks(a) {
+    const items = WORLD.tasks.filter(t => !t.done);
+    if (!items.length) return { ok: true, msg: '할 일이 하나도 없어요. 깔끔하네요!' };
+    const txt = items.slice(0, 6).map(t => `#${t.id} ${t.title}(${t.priority})`).join(' / ');
+    a.say(`할 일 ${items.length}개: ${txt.slice(0, 70)}`, 9);
+    return { ok: true, msg: `할 일 ${items.length}개 — ${txt}` };
+  },
+  complete_task(a, x) {
+    const t = findTask(x.task);
+    if (!t) return { ok: false, msg: '완료할 할 일이 없어요.' };
+    t.done = true; a.say(`'${t.title}' 완료! ✅`);
+    return { ok: true, msg: `할 일 #${t.id} '${t.title}' 완료 처리했어요.` };
+  },
+  assign_task(a, x) {
+    const t = findTask(x.task), who = findAgent(x.agent, null);
+    if (!t || !who) return { ok: false, msg: '할 일이나 담당자를 찾지 못했어요.' };
+    t.owner = who.name; who.say(`'${t.title}' 제가 맡을게요!`);
+    return { ok: true, msg: `할 일 #${t.id} → ${who.name} 배정 완료.` };
+  },
+  set_priority(a, x) {
+    const t = findTask(x.task);
+    if (!t) return { ok: false, msg: '해당 할 일이 없어요.' };
+    t.priority = PRIORITIES.includes(x.priority) ? x.priority : '높음';
+    return { ok: true, msg: `할 일 #${t.id} 우선순위 → ${t.priority}.` };
+  },
+  delete_task(a, x) {
+    const t = findTask(x.task);
+    if (!t) return { ok: false, msg: '지울 할 일이 없어요.' };
+    WORLD.tasks = WORLD.tasks.filter(z => z !== t);
+    return { ok: true, msg: `할 일 #${t.id} '${t.title}' 삭제했어요.` };
+  },
+  start_focus(a, x) {
+    const m = Math.max(1, Math.min(180, Math.round(x.minutes || 25)));
+    WORLD.focus[a.i] = { until: Date.now() + m * 60000, minutes: m, who: a.name };
+    walkTo(a, a.home, 'work');
+    a.say(`${m}분 집중 시작! 🔥`);
+    return { ok: true, msg: `${a.name}이(가) ${m}분 집중 모드에 들어갔어요.` };
+  },
+  stop_focus(a) {
+    if (!WORLD.focus[a.i]) return { ok: false, msg: '지금은 집중 모드가 아니에요.' };
+    const f = WORLD.focus[a.i]; delete WORLD.focus[a.i];
+    a.say(`집중 ${f.minutes}분 종료. 수고했어요!`);
+    return { ok: true, msg: `${a.name}의 집중 모드를 종료했어요.` };
+  },
+  log_work(a, x) {
+    const m = Math.max(1, Math.min(600, Math.round(x.minutes || 30)));
+    const what = String(x.what || '').replace(/^\s*\d+\s*분\s*(동안)?\s*/, '').trim() || '일반 작업';
+    WORLD.worklog.push({ agent: a.name, minutes: m, what: what.slice(0, 40), at: nowHM() });
+    const total = WORLD.worklog.reduce((s, z) => s + z.minutes, 0);
+    return { ok: true, msg: `${what} ${m}분 기록. 누적 ${total}분.` };
+  },
+  write_note(a, x) {
+    const text = String(x.text || '').trim() || '메모';
+    const n = { id: WORLD.notes.length + 1, text: text.slice(0, 80), by: a.name, at: nowHM() };
+    WORLD.notes.push(n);
+    a.say(`메모 저장 📝 ${text.slice(0, 26)}`);
+    return { ok: true, msg: `메모 #${n.id} 저장: “${n.text}”` };
+  },
+  read_notes(a) {
+    if (!WORLD.notes.length) return { ok: true, msg: '메모가 아직 없어요.' };
+    const txt = WORLD.notes.slice(-5).map(n => `#${n.id} ${n.text}`).join(' / ');
+    a.say(`메모 ${WORLD.notes.length}개: ${txt.slice(0, 70)}`, 9);
+    return { ok: true, msg: `메모 ${WORLD.notes.length}개 — ${txt}` };
+  },
+  search_notes(a, x) {
+    const q = String(x.query || '').toLowerCase();
+    const hits = WORLD.notes.filter(n => q && n.text.toLowerCase().includes(q));
+    if (!hits.length) return { ok: true, msg: `'${x.query}' 가 들어간 메모는 없어요.` };
+    return { ok: true, msg: `'${x.query}' 검색 결과 ${hits.length}건 — ${hits.slice(0, 5).map(n => `#${n.id} ${n.text}`).join(' / ')}` };
+  },
+
+  /* ---- 회의 ---- */
+  book_meeting(a, x) {
+    const topic = (x.topic || '').trim() || '정기 회의';
+    const m = { id: WORLD.meetingNo++, topic: topic.slice(0, 40), at: x.at || '15:00', minutes: Math.round(x.minutes || 30), by: a.name, joined: [] };
+    WORLD.meetings.push(m);
+    a.say(`회의 예약: ${m.at} '${m.topic}' 📅`);
+    return { ok: true, msg: `회의 #${m.id} '${m.topic}' ${m.at} (${m.minutes}분) 예약했어요.` };
+  },
+  list_meetings(a) {
+    if (!WORLD.meetings.length) return { ok: true, msg: '예약된 회의가 없어요.' };
+    const txt = WORLD.meetings.slice(0, 6).map(m => `#${m.id} ${m.at} ${m.topic}(${m.joined.length}명)`).join(' / ');
+    a.say(`회의 ${WORLD.meetings.length}건: ${txt.slice(0, 70)}`, 9);
+    return { ok: true, msg: `회의 ${WORLD.meetings.length}건 — ${txt}` };
+  },
+  cancel_meeting(a, x) {
+    if (!WORLD.meetings.length) return { ok: false, msg: '취소할 회의가 없어요.' };
+    const s = String(x.meeting || '');
+    let m = WORLD.meetings[WORLD.meetings.length - 1];
+    for (const z of WORLD.meetings) if ((s && String(z.id) === s) || (s && z.topic.toLowerCase().includes(s.toLowerCase()))) m = z;
+    WORLD.meetings = WORLD.meetings.filter(z => z !== m);
+    return { ok: true, msg: `회의 #${m.id} '${m.topic}' 취소했어요.` };
+  },
+  join_meeting(a, x) {
+    if (!WORLD.meetings.length) return { ok: false, msg: '참석할 회의가 없어요.' };
+    let m = WORLD.meetings[WORLD.meetings.length - 1];
+    const s = String(x.meeting || '');
+    for (const z of WORLD.meetings) if (s && String(z.id) === s) m = z;
+    if (!m.joined.includes(a.name)) m.joined.push(a.name);
+    walkTo(a, meetingPoint(), 'meeting');
+    a.say(`'${m.topic}' 회의 참석합니다 🙋`);
+    return { ok: true, msg: `${a.name}이(가) '${m.topic}' 회의에 참석했어요. (${m.joined.length}명)` };
+  },
+  write_minutes(a, x) {
+    const text = String(x.text || '').trim() || '회의 내용 정리';
+    const rec = { topic: WORLD.meetings.length ? WORLD.meetings[WORLD.meetings.length - 1].topic : '회의', text: text.slice(0, 80), by: a.name, at: nowHM() };
+    WORLD.minutes.push(rec);
+    a.say(`회의록 저장 📋 ${text.slice(0, 24)}`);
+    return { ok: true, msg: `회의록 저장: “${rec.text}”` };
+  },
+
+  /* ---- 개발 ---- */
+  run_build(a) {
+    WORLD.buildNo += 1;
+    const ok = Math.random() > 0.22, tests = rint(38, 64), fail = ok ? 0 : rint(1, 3);
+    const b = { no: WORLD.buildNo, ok, tests, fail, at: nowHM(), by: a.name };
+    WORLD.builds.push(b); if (WORLD.builds.length > 40) WORLD.builds.splice(0, 20);
+    if (ok) { a.say(`빌드 #${b.no} 성공! 테스트 ${tests}개 통과 ✅`); return { ok: true, msg: `빌드 #${b.no} 성공 — 테스트 ${tests}개 전부 통과했어요.` }; }
+    a.say(`빌드 #${b.no} 실패... 테스트 ${fail}개 깨짐 😵`);
+    return { ok: false, msg: `빌드 #${b.no} 실패 — 테스트 ${fail}개가 실패했어요.` };
+  },
+  run_tests(a) {
+    const total = rint(60, 120), fail = pick([0, 0, 0, 1, 2]);
+    if (fail) { a.say(`테스트 ${total}개 중 ${fail}개 실패 😖`); return { ok: false, msg: `테스트 ${total}개 중 ${fail}개 실패했어요.` }; }
+    a.say(`테스트 ${total}개 전부 통과 ✅`);
+    return { ok: true, msg: `테스트 ${total}개 모두 통과했어요.` };
+  },
+  check_ci(a) {
+    if (!WORLD.builds.length) return { ok: true, msg: '아직 빌드 기록이 없어요.' };
+    const b = WORLD.builds[WORLD.builds.length - 1], st = b.ok ? '초록불' : '빨간불';
+    a.say(`CI ${st} · 빌드 #${b.no}`, 6);
+    return { ok: true, msg: `CI ${st} — 빌드 #${b.no} (${b.at}, ${b.by}).` };
+  },
+  deploy(a, x) {
+    const env = ['dev', 'stage', 'prod'].includes(x.env) ? x.env : 'prod';
+    if (WORLD.builds.length && !WORLD.builds[WORLD.builds.length - 1].ok) {
+      a.say('빌드가 빨간불이라 배포는 못 해요 🚫');
+      return { ok: false, msg: `마지막 빌드(#${WORLD.builds[WORLD.builds.length - 1].no})가 실패라 배포를 막았어요.` };
+    }
+    const parts = WORLD.server.version.split('.');
+    WORLD.server.version = `${parts[0]}.${parts[1]}.${Number(parts[2]) + 1}`;
+    WORLD.server.up = true;
+    a.say(`${env} 배포 완료 · v${WORLD.server.version} 🚀`);
+    return { ok: true, msg: `${env} 환경에 v${WORLD.server.version} 배포 완료했어요.` };
+  },
+  open_pr(a, x) {
+    const title = (x.title || '').trim() || `${a.name}의 변경사항`;
+    const pr = { id: WORLD.prNo++, title: title.slice(0, 40), by: a.name, status: '리뷰 대기' };
+    WORLD.prs.push(pr); a.say(`PR #${pr.id} 올렸어요 📮`);
+    return { ok: true, msg: `PR #${pr.id} '${pr.title}' 생성했어요.` };
+  },
+  review_pr(a, x) {
+    if (!WORLD.prs.length) return { ok: false, msg: '리뷰할 PR이 없어요.' };
+    let p = WORLD.prs[WORLD.prs.length - 1];
+    for (const z of WORLD.prs) if (String(x.pr || '') === String(z.id)) p = z;
+    p.status = '승인됨'; p.reviewer = a.name;
+    a.say(`PR #${p.id} 승인 ✅ (LGTM)`);
+    return { ok: true, msg: `PR #${p.id} '${p.title}' 승인했어요.` };
+  },
+  merge_pr(a, x) {
+    if (!WORLD.prs.length) return { ok: false, msg: '머지할 PR이 없어요.' };
+    let p = WORLD.prs[WORLD.prs.length - 1];
+    for (const z of WORLD.prs) if (String(x.pr || '') === String(z.id)) p = z;
+    if (p.status !== '승인됨') return { ok: false, msg: `PR #${p.id} 가 아직 승인되지 않았어요. 리뷰부터 필요해요.` };
+    p.status = '머지'; a.say(`PR #${p.id} 머지 완료 🎉`);
+    return { ok: true, msg: `PR #${p.id} '${p.title}' 머지했어요.` };
+  },
+  restart_server(a) {
+    WORLD.server.up = true; WORLD.server.restarts += 1; WORLD.server.load = 8;
+    a.say('서버 재시작 완료 🔄');
+    return { ok: true, msg: `서버를 재시작했어요. (누적 ${WORLD.server.restarts}회)` };
+  },
+  check_server(a) {
+    if (!WORLD.server.up) { a.say('서버가 내려가 있어요! 😱', 7); return { ok: false, msg: '서버가 다운 상태예요.' }; }
+    const m = `서버 정상 · 부하 ${WORLD.server.load}% · v${WORLD.server.version}`;
+    a.say(m, 6);
+    return { ok: true, msg: m };
+  },
+  create_ticket(a, x) {
+    const title = (x.title || '').trim() || '새 이슈';
+    const t = { id: WORLD.ticketNo++, title: title.slice(0, 50), priority: x.priority || '보통', status: '열림', by: a.name };
+    WORLD.tickets.push(t);
+    a.say(`티켓 #${t.id} 생성 🎫 ${t.title.slice(0, 18)}`);
+    return { ok: true, msg: `티켓 #${t.id} '${t.title}' 생성했어요. (${t.priority})` };
+  },
+  close_ticket(a, x) {
+    const open = WORLD.tickets.filter(t => t.status === '열림');
+    if (!open.length) return { ok: false, msg: '닫을 티켓이 없어요.' };
+    let t = open[open.length - 1];
+    for (const z of open) if (String(x.ticket || '') === String(z.id)) t = z;
+    t.status = '닫힘'; a.say(`티켓 #${t.id} 닫았어요 ✅`);
+    return { ok: true, msg: `티켓 #${t.id} '${t.title}' 닫았어요.` };
+  },
+
+  /* ---- 휴식 ---- */
+  brew_coffee(a) {
+    const before = WORLD.coffee; WORLD.coffee = 100;
+    walkTo(a, coffeePoint(), 'coffee');
+    a.say('새 커피 내렸어요 ☕ (100%)', 6);
+    return { ok: true, msg: `커피를 새로 내렸어요. 잔량 ${before}% → 100%.` };
+  },
+  drink_coffee(a) {
+    if (WORLD.coffee < 10) return { ok: false, msg: '커피가 다 떨어졌어요. 먼저 내려야 해요.' };
+    WORLD.coffee = Math.max(0, WORLD.coffee - 12); a.mood = '신남';
+    a.say(`커피 한 잔 ☕ (남은 양 ${WORLD.coffee}%)`, 6);
+    return { ok: true, msg: `${a.name}이(가) 커피를 마셨어요. 남은 잔량 ${WORLD.coffee}%.` };
+  },
+  take_break(a, x) {
+    const m = Math.max(1, Math.round(x.minutes || 10));
+    a.path = []; a.state = 'idle'; a.timer = Math.max(3, Math.min(60, m * 2));
+    a.say(`${m}분 쉬는 중... 😌`, 8);
+    return { ok: true, msg: `${a.name}이(가) ${m}분 휴식에 들어갔어요.` };
+  },
+  stretch(a) { a.mood = '평온'; a.say('기지개 쭉~ 🧘', 6); return { ok: true, msg: `${a.name}이(가) 스트레칭으로 몸을 풀었어요.` }; },
+  water_plant(a) { WORLD.plantT = Date.now(); a.say('화분에 물 줬어요 🌱', 6); return { ok: true, msg: '화분에 물을 줬어요. 잎이 반짝여요.' }; },
+
+  /* ---- 정보 ---- */
+  get_time(a) {
+    const d = new Date(), days = '월화수목금토일'[d.getDay() === 0 ? 6 : d.getDay() - 1];
+    const m = `지금 ${pad2(d.getHours())}:${pad2(d.getMinutes())} (${days}요일) 이에요.`;
+    a.say(m, 5);
+    return { ok: true, msg: m };
+  },
+  office_stats(a) {
+    const m = `직원 ${agents.length}명 · 열린 업무 ${WORLD.tasks.filter(t => !t.done).length}개 · 회의 ${WORLD.meetings.length}건 · 빌드 ${WORLD.builds.length}회 · 서버 ${WORLD.server.up ? WORLD.server.load : '다운'} · 커피 ${WORLD.coffee}%`;
+    a.say(m.slice(0, 78), 9);
+    return { ok: true, msg: m };
+  },
+  list_agents(a) {
+    const m = agents.map(g => `${g.name}(${g.role})`).join(' / ');
+    a.say(`${agents.length}명: ${m.slice(0, 66)}`, 9);
+    return { ok: true, msg: `${agents.length}명 — ${m}` };
+  },
+  agent_info(a, x) {
+    const t = findAgent(x.agent, a);
+    if (!t) return { ok: false, msg: '직원을 찾지 못했어요.' };
+    const m = `${t.name}(${t.role}) · ${t.stateLabel()} · 기분 ${t.mood || '평온'}`;
+    a.say(m, 7);
+    return { ok: true, msg: m };
+  },
+  calc(a, x) {
+    const e = String(x.expr || '').replace(/x/gi, '*').replace(/×/g, '*').replace(/÷/g, '/').trim();
+    if (!e || !/^[\d\s.+\-*/%()]+$/.test(e)) return { ok: false, msg: `'${e}' 는 계산할 수 없는 식이에요.` };
+    let v;
+    try { v = Function('"use strict";return (' + e + ')')(); } catch (err) { return { ok: false, msg: `'${e}' 계산에 실패했어요.` }; }
+    if (typeof v !== 'number' || !isFinite(v)) return { ok: false, msg: `'${e}' 계산에 실패했어요.` };
+    if (Number.isInteger(v)) v = String(v); else v = String(Math.round(v * 1e6) / 1e6);
+    const m = `${e} = ${v}`;
+    a.say(m, 6);
+    return { ok: true, msg: m };
+  }
+};
+
+/* =========================================================================
+   모바일 실행 브리지 — 안드로이드 앱에서도 셸/파이썬/pip 이 실제로 돈다
+   · window.PAO (MainActivity 의 Bridge + TermuxBridge)
+   · Termux 가 없으면 앱 저장소 파일 기능만 동작하고, 실행 도구는 안내 문구를 돌려준다
+   ========================================================================= */
+const PAO_OK = !!(window.PAO && window.PAO.isNative && window.PAO.isNative());
+const PAO_NO_TERMUX = '안드로이드에서 실행하려면 Termux 설치 후 ' +
+  'echo "allow-external-apps=true" >> ~/.termux/termux.properties 를 한 번 실행해 주세요.';
+
+function paoHasTermux() {
+  try { return PAO_OK && window.PAO.termuxAvailable(); } catch (e) { return false; }
+}
+
+async function paoTermux(cmd, timeoutSec = 60) {
+  if (!paoHasTermux()) throw new Error(PAO_NO_TERMUX);
+  const id = 'r' + Math.random().toString(36).slice(2, 8);
+  window.PAO.termuxRun(id, cmd, '', timeoutSec);
+  const deadline = Date.now() + timeoutSec * 1000;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 250));
+    let st = null;
+    try { st = JSON.parse(window.PAO.termuxPoll(id) || '{}'); } catch (e) { st = null; }
+    if (st && st.done) return st;
+  }
+  return { done: true, stdout: '', stderr: '시간 초과 (' + timeoutSec + 's)', exitCode: 124 };
+}
+
+function paoWsPath(p) {
+  const ws = (PAO_OK && window.PAO.workspacePath) ? window.PAO.workspacePath() : '';
+  if (!p) return ws;
+  return /^(\/|[A-Za-z]:)/.test(p) ? p : (ws ? ws + '/' + p : p);
+}
+
+async function paoRunPython(code, timeoutSec = 60) {
+  if (!PAO_OK) throw new Error('앱에서만 실행할 수 있어요.');
+  const f = paoWsPath('runs/run_' + Date.now() + '.py');
+  if (!window.PAO.fileWrite(f, code)) throw new Error('코드 파일을 저장하지 못했어요.');
+  return paoTermux('python3 ' + JSON.stringify(f), timeoutSec);
+}
+
+function paoTermuxMsg(name, st) {
+  const out = ((st.stdout || '') + (st.stderr ? '\n[stderr]\n' + st.stderr : '')).trim();
+  return { ok: (st.exitCode === 0), msg: `${name} (exit ${st.exitCode})\n${out}`.slice(0, 900) };
+}
+
+/* ---------- 실행 계열 ---------- */
+RUN.run_command = async (a, x) => {
+  const cmd = String(x.cmd || '').trim();
+  if (!cmd) return { ok: false, msg: '실행할 명령어가 없어요.' };
+  try { const st = await paoTermux(cmd, Math.min(300, Number(x.timeout) || 60)); return paoTermuxMsg('$ ' + cmd, st); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.run_python = async (a, x) => {
+  const code = String(x.code || '').trim();
+  if (!code) return { ok: false, msg: '실행할 코드가 없어요.' };
+  try { const st = await paoRunPython(code, Math.min(600, Number(x.timeout) || 60)); return paoTermuxMsg('python', st); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.pip_install = async (a, x) => {
+  const pkg = String(x.package || '').trim();
+  if (!/^[\w.\-=<>\[\],]+$/.test(pkg)) return { ok: false, msg: '패키지 이름이 올바르지 않아요.' };
+  try { const st = await paoTermux('pip install ' + pkg, 300); return paoTermuxMsg('pip install ' + pkg, st); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.run_pytest = async (a, x) => {
+  try { const st = await paoTermux('python3 -m pytest -q ' + (x.path || '.'), 300); return paoTermuxMsg('pytest', st); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.env_info = async () => ({ ok: true, msg: PAO_OK ? ('Android 앱 · 작업폴더 ' + paoWsPath('') + (paoHasTermux() ? ' · Termux 연결됨' : ' · Termux 없음')) : '브라우저 모드' });
+
+/* ---------- 파일 계열 ---------- */
+RUN.file_write = async (a, x) => {
+  if (!PAO_OK) return { ok: false, msg: '앱에서만 파일을 저장할 수 있어요.' };
+  const ok = window.PAO.fileWrite(paoWsPath(x.path), String(x.content == null ? '' : x.content));
+  return ok ? { ok: true, msg: `저장 완료: ${x.path}` } : { ok: false, msg: '저장 실패' };
+};
+RUN.file_append = async (a, x) => {
+  if (!PAO_OK) return { ok: false, msg: '앱에서만 파일을 저장할 수 있어요.' };
+  const cur = window.PAO.fileRead(paoWsPath(x.path), 200000) || '';
+  const ok = window.PAO.fileWrite(paoWsPath(x.path), cur + String(x.content || '') + '\n');
+  return ok ? { ok: true, msg: `덧붙임: ${x.path}` } : { ok: false, msg: '저장 실패' };
+};
+RUN.file_read = async (a, x) => {
+  if (!PAO_OK) return { ok: false, msg: '앱에서만 파일을 읽을 수 있어요.' };
+  const txt = window.PAO.fileRead(paoWsPath(x.path), Math.min(20000, (Number(x.lines) || 200) * 120));
+  return txt ? { ok: true, msg: `${x.path}\n${txt.slice(0, 900)}` } : { ok: false, msg: `파일이 없어요: ${x.path}` };
+};
+RUN.file_list = async (a, x) => {
+  if (!PAO_OK) return { ok: false, msg: '앱에서만 폴더를 볼 수 있어요.' };
+  const raw = window.PAO.fileList(paoWsPath(x.path || ''));
+  if (!raw) return { ok: true, msg: '폴더가 비어 있어요.' };
+  const rows = raw.trim().split('\n').slice(0, 40).map(l => {
+    const [size, name] = l.split('\t');
+    return (size === 'DIR' ? '📁 ' : '📄 ') + name + (size === 'DIR' ? '' : ` (${size}B)`);
+  });
+  return { ok: true, msg: rows.join('\n') };
+};
+RUN.file_mkdir = async (a, x) => {
+  try { const st = await paoTermux('mkdir -p ' + JSON.stringify(paoWsPath(x.path)), 30); return { ok: st.exitCode === 0, msg: `폴더: ${x.path}` }; }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.file_delete = async (a, x) => {
+  if (!PAO_OK) return { ok: false, msg: '앱에서만 삭제할 수 있어요.' };
+  const ok = window.PAO.fileDelete(paoWsPath(x.path));
+  return ok ? { ok: true, msg: `삭제: ${x.path}` } : { ok: false, msg: `없는 경로예요: ${x.path}` };
+};
+RUN.file_info = async (a, x) => {
+  if (!PAO_OK) return { ok: false, msg: '앱에서만 볼 수 있어요.' };
+  const txt = window.PAO.fileRead(paoWsPath(x.path), 4);
+  return { ok: true, msg: `${x.path} · ${txt.length > 0 ? '읽기 가능' : '비어 있거나 없음'} · ${paoWsPath(x.path)}` };
+};
+
+/* ---------- 미리보기 ---------- */
+RUN.preview_html = async (a, x) => {
+  if (!PAO_OK) return { ok: false, msg: '앱에서만 미리보기를 열 수 있어요.' };
+  const f = paoWsPath('preview/' + (x.name || 'preview') + '.html');
+  const html = String(x.html || '');
+  const code = html.includes('<') ? html : `<!doctype html><meta charset="utf-8"><pre>${html}</pre>`;
+  if (!window.PAO.fileWrite(f, code)) return { ok: false, msg: '저장 실패' };
+  const opened = window.PAO.openExternal(f);
+  return { ok: true, msg: (opened ? '미리보기 열었어요: ' : '미리보기 저장: ') + f };
+};
+RUN.preview_file = async (a, x) => {
+  if (!PAO_OK) return { ok: false, msg: '앱에서만 열 수 있어요.' };
+  const opened = window.PAO.openExternal(paoWsPath(x.path));
+  return { ok: opened, msg: opened ? `열었어요: ${x.path}` : '열기 실패' };
+};
+
+/* ---------- 깃 ---------- */
+RUN.git_status = async (a, x) => {
+  try { const st = await paoTermux('git status --short --branch', 30); return paoTermuxMsg('git status', st); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.git_diff = async (a, x) => {
+  try { const st = await paoTermux('git diff --stat', 30); return paoTermuxMsg('git diff', st); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.git_commit = async (a, x) => {
+  try {
+    const st = await paoTermux('git add -A && git commit -m ' + JSON.stringify(String(x.message || 'update')), 60);
+    return paoTermuxMsg('git commit', st);
+  } catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+
+
+function findTask(ref) {
+  if (!WORLD.tasks.length) return null;
+  const s = String(ref == null ? '' : ref).trim();
+  if (/^\d+$/.test(s)) { const hit = WORLD.tasks.find(t => t.id === Number(s)); if (hit) return hit; }
+  const byTitle = WORLD.tasks.find(t => s && t.title.toLowerCase().includes(s.toLowerCase()));
+  return byTitle || WORLD.tasks[0];
+}
+
+/* ------------------------------ 계획 엔진 ------------------------------ */
+function argFor(tool, p, text, m) {
+  const name = p[0];
+  if (name === 'agent' || name === 'who') { const hit = findAgentIn(text); return hit ? hit.name : null; }
+  if (name === 'query') {
+    const qq = text.match(/(?:에서|중에서)\s*([\w가-힣]+)/);
+    if (qq) return qq[1];
+    const q3 = text.match(/(?:검색|찾아|find)\s*:?\s*(.+)$/);
+    if (q3) return q3[1].trim();
+  }
+  if (name === 'x' && m && m[1] != null) return Math.round(Number(m[1]));
+  if (name === 'y' && m && m[2] != null) return Math.round(Number(m[2]));
+  if (name === 'mood') return MOODS.find(x => text.includes(x)) || null;
+  if (name === 'priority') return PRIORITIES.find(x => text.includes(x)) || null;
+  if (['minutes', 'n', 'count', 'level'].includes(name)) { const v = firstNum(text); return v == null ? p[4] : Math.round(v); }
+  if (['x', 'y', 'id', 'pr', 'ticket', 'task', 'meeting'].includes(name)) { const v = firstNum(text); return v == null ? p[4] : v; }
+  if (name === 'at') {
+    const tm = text.match(/(\d{1,2})\s*(?:시|:)\s*(\d{2})?/);
+    return tm ? `${pad2(Number(tm[1]))}:${tm[2] || '00'}` : p[4];
+  }
+  if (name === 'expr') { const ex = text.match(/[\d.+\-*/() ]{3,}/); return ex ? ex[0].trim() : p[4]; }
+  const q = text.match(/['"“”‘’](.+?)['"“”‘’]/);
+  if (q) return q[1];
+  if (name === 'question') {
+    const q2 = text.match(/(?:물어|질문)\s*(?:봐|해|:)?\s*(.+)/);
+    if (q2) return q2[1].trim();
+  }
+  return stripTriggers(text) || p[4] || null;
+}
+
+
+/* =========================================================================
+   직업별 업무 라우팅 — 코드 작업은 거의 항상 팀원에게 배정한다
+   ========================================================================= */
+const TEAM_ROUTES = [
+  ['백엔드', ['API','api','서버','DB','db','쿼리','엔드포인트','로그인','결제','웹훅','마이그레이션','크론'], ['백엔드 엔지니어']],
+  ['프론트엔드', ['UI','ui','화면','버튼','레이아웃','CSS','css','스타일','컴포넌트','프론트','페이지','모달'], ['프론트엔드 엔지니어','디자이너']],
+  ['테스트', ['테스트','버그','QA','qa','재현','검증','리그레션','커버리지'], ['QA 엔지니어']],
+  ['배포', ['배포','CI','ci','CD','도커','docker','파이프라인','모니터링','릴리스'], ['DevOps']],
+  ['데이터', ['데이터','지표','분석','리포트','SQL','sql','대시보드','집계','통계'], ['데이터 분석가']],
+  ['모바일', ['앱','안드로이드','android','iOS','ios','모바일','APK','apk','웹뷰'], ['모바일 개발자']],
+  ['ML', ['모델','학습','추론','프롬프트','임베딩','LLM','llm','파인튜닝'], ['ML 엔지니어']],
+  ['보안', ['보안','권한','토큰','취약','암호','해시','시크릿'], ['보안 엔지니어']],
+  ['문서', ['문서','README','readme','가이드','주석','설명서','튜토리얼'], ['테크니컬 라이터']],
+  ['디자인', ['디자인','색','여백','아이콘','폰트','시안','스프라이트'], ['디자이너']],
+  ['마케팅', ['마케팅','문구','광고','카피','SNS','sns','랜딩','홍보'], ['마케터']],
+  ['고객지원', ['문의','고객','장애 대응','응대','환불'], ['고객지원']],
+  ['리서치', ['조사','리서치','근거','자료','벤치마크'], ['리서처']],
+  ['채용', ['채용','온보딩','평가','컨디션','면접'], ['HR 매니저']],
+  ['영업', ['영업','제안서','견적','고객사'], ['영업']],
+  ['사운드', ['사운드','음악','효과음','오디오','BGM','bgm'], ['사운드 디자이너']],
+  ['기획', ['기획','일정','로드맵','우선순위','스프린트','요구사항'], ['PM']],
+];
+const CODE_VERBS = ['구현','만들어','작성해','고쳐','수정해','리팩터','리팩토링','추가해','붙여','짜줘',
+  '개발해','연동해','연결해','테스트해','검증해','배포해','커밋','리뷰','최적화','디버그','에러','버그',
+  '정리','점검','개선','보완','올려','정비','고도화'];
+const CODE_NOUNS = ['코드','함수','클래스','모듈','API','api','버그','테스트','빌드','배포','리팩터',
+  '쿼리','스키마','엔드포인트','UI','화면','컴포넌트','스크립트','패치','릴리스','커밋','PR','pr'];
+const NOT_CODE = ['커피','인사','농담','기분','점심','공지'];
+
+function routeFor(text) {
+  const low = String(text || '');
+  let best = { hits: 0, kind: '일반', roles: [] };
+  for (const [kind, keys, roles] of TEAM_ROUTES) {
+    const hits = keys.reduce((n, k) => n + (low.includes(k) ? 1 : 0), 0);
+    if (hits > best.hits) best = { hits, kind, roles };
+  }
+  return best;
+}
+function isCodeWork(text) {
+  const low = String(text || '');
+  if (NOT_CODE.some(x => low.includes(x))) return false;
+  const v = CODE_VERBS.reduce((n, x) => n + (low.includes(x) ? 1 : 0), 0);
+  const nn = CODE_NOUNS.reduce((n, x) => n + (low.includes(x) ? 1 : 0), 0);
+  return (v >= 1 && nn >= 1) || v >= 2;
+}
+function openTaskCount(name) {
+  return (WORLD.tasks || []).filter(t => t.owner === name && !t.done).length;
+}
+function pickTeammate(caller, text) {
+  const { kind, roles } = routeFor(text);
+  const pool = (typeof agents !== 'undefined' ? agents : []).filter(a => a !== caller);
+  if (!pool.length) return { tgt: null, kind, why: '배정할 동료가 없어요.' };
+  for (const role of roles) {
+    const cand = pool.filter(a => a.role === role).sort((x, y) => openTaskCount(x.name) - openTaskCount(y.name));
+    if (cand.length) return { tgt: cand[0], kind, why: role + ' 담당' };
+  }
+  if (caller && roles.includes(caller.role)) return { tgt: caller, kind, why: '본인 담당' };
+  const devs = pool.filter(a => /엔지니어|개발|DevOps/.test(a.role))
+    .sort((x, y) => openTaskCount(x.name) - openTaskCount(y.name));
+  if (!devs.length) return { tgt: caller || null, kind, why: '담당 없음(본인 처리)' };
+  return { tgt: devs[0], kind, why: '개발 담당(직업 미지정)' };
+}
+function autoDelegateArgs(caller, text) {
+  if (!isCodeWork(text)) return null;
+  const { tgt, kind } = pickTeammate(caller, text);
+  if (!tgt || tgt === caller) return null;
+  if (kind !== '일반' && tgt.role === caller.role) return null;
+  return { task: String(text).slice(0, 60), to: tgt.name, priority: '보통' };
+}
+
+/* 도구: delegate_work */
+RUN.delegate_work = (a, x) => {
+  const task = String(x.task || '').trim().slice(0, 60) || '새 업무';
+  let tgt = null, why = '지정';
+  if (x.to) { tgt = findAgent(x.to, null); }
+  if (!tgt) { const r = pickTeammate(a, task); tgt = r.tgt; why = r.why; }
+  if (!tgt || tgt === a) return { ok: false, msg: '배정할 동료를 찾지 못했어요.' };
+  const { kind } = routeFor(task);
+  const item = { id: WORLD.taskNo++, title: task, priority: x.priority || '보통', owner: tgt.name, done: false, by: a.name, kind };
+  WORLD.tasks.push(item);
+  tgt.state = 'work'; tgt.pose = 'sit'; tgt.timer = 8;
+  a.say(`${tgt.name}님, '${task}' 부탁드려요. (${why})`, 7);
+  tgt.say(`네, ${kind} 건은 제가 맡을게요.`, 7);
+  WORLD.notice = `${a.name} → ${tgt.name} : ${task}`; WORLD.noticeT = 5;
+  return { ok: true, msg: `${tgt.name}(${tgt.role}) ← #${item.id} ${task} · ${kind} · ${item.priority}` };
+};
+
+function planTools(text, limit = 3) {
+  const src = String(text || '');
+  if (!src) return [];
+  const scored = [];
+  for (const t of TOOL_META) {
+    let best = null;
+    for (const pat of t.tr) {
+      let re; try { re = new RegExp(pat, 'i'); } catch (e) { continue; }
+      const m = src.match(re);
+      if (m) { best = m; break; }
+    }
+    if (best) {
+      let score = best[0].length * 2 + t.tr.length;
+      if (t.n === 'say' && /['"“”‘’]/.test(src)) score += 40;
+      scored.push({ score, t, m: best });
+    }
+  }
+  if (!scored.length) return [];
+  scored.sort((x, y) => y.score - x.score);
+  if (scored[0].t.n === 'say' && /['"“”‘’]/.test(src)) {
+    const t = scored[0].t, args = {};
+    for (const p of t.p) { const v = argFor(t, p, src, scored[0].m); if (v != null) args[p[0]] = v; }
+    return [[t.n, args]];
+  }
+  const out = [], used = new Set();
+  for (const s of scored) {
+    if (used.has(s.t.n)) continue;
+    if (out.length && s.t.c === '대화' && out.some(o => (TOOL_META.find(x => x.n === o[0]) || {}).c === '대화')) continue;
+    used.add(s.t.n);
+    const args = {};
+    for (const p of s.t.p) { const v = argFor(s.t, p, src, s.m); if (v != null) args[p[0]] = v; }
+    out.push([s.t.n, args]);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/* ------------------------------ 실행 엔진 ------------------------------ */
+function execTool(a, name, args) {
+  const meta = TOOL_META.find(t => t.n === name);
+  const at = nowHM();
+  if (!meta || !RUN[name]) {
+    const c = { tool: name, ok: false, msg: '그런 도구는 없어요: ' + name, at, agent: a.name };
+    WORLD.log.push(c); return c;
+  }
+  const clean = {};
+  for (const p of meta.p) {
+    let v = args ? args[p[0]] : null;
+    if (v == null || (typeof v === 'string' && !v.trim())) { if (p[4] != null) clean[p[0]] = p[4]; continue; }
+    if (p[1] === 'int') { const n = parseInt(v, 10); clean[p[0]] = isNaN(n) ? (p[4] ?? 0) : n; }
+    else if (p[1] === 'float') { const n = parseFloat(v); clean[p[0]] = isNaN(n) ? (p[4] ?? 0) : n; }
+    else if (p[1] === 'bool') clean[p[0]] = ['1', 'true', 'yes', 'y', '네'].includes(String(v).toLowerCase());
+    else if (p[1] === 'enum' && p[5].length && !p[5].includes(v)) clean[p[0]] = p[4] ?? p[5][0];
+    else clean[p[0]] = String(v).trim();
+  }
+  let res;
+  try { res = RUN[name](a, clean); } catch (e) { res = { ok: false, msg: '도구 실행 중 문제가 생겼어요.' }; }
+  if (res && typeof res.then === 'function') {
+    return res.then(r => {
+      const c = { tool: name, ok: !!(r && r.ok), msg: (r && r.msg) || '완료했어요.', at, agent: a.name, args: clean };
+      WORLD.log.push(c); if (WORLD.log.length > 200) WORLD.log.splice(0, 100);
+      WORLD.notice = (c.ok ? '✅ ' : '⚠️ ') + c.msg; WORLD.noticeT = 4;
+      return c;
+    });
+  }
+  res = res || { ok: true, msg: '완료했어요.' };
+  const c = { tool: name, ok: !!res.ok, msg: res.msg || '완료했어요.', at, agent: a.name, args: clean };
+  WORLD.log.push(c); if (WORLD.log.length > 200) WORLD.log.splice(0, 100);
+  WORLD.notice = (c.ok ? '✅ ' : '⚠️ ') + c.msg; WORLD.noticeT = 4;
+  return c;
+}
+
+const FALLBACK_TEXT = { text: '잠깐 다들 수고했어요!', question: '지금 뭐 하고 있어요?', title: '새 업무',
+  topic: '정기 회의', what: '일반 작업', query: '배포', expr: '12*8', content: '메모', note: '메모',
+  message: '안녕하세요', task: 1, meeting: 1, ticket: 1, pr: 1 };
+function defaultArgs(t, a) {
+  const out = {};
+  for (const p of t.p) {
+    if (p[4] != null) { out[p[0]] = p[4]; continue; }
+    const n = p[0];
+    if (n === 'agent' || n === 'who') { const o = agents.find(x => x !== a); out[n] = o ? o.name : a.name; }
+    else if (n === 'x') out[n] = 12;
+    else if (n === 'y') out[n] = 8;
+    else if (['minutes', 'n', 'count', 'level'].includes(n)) out[n] = 10;
+    else if (n === 'mood') out[n] = '신남';
+    else if (n === 'priority') out[n] = '높음';
+    else if (n === 'env') out[n] = 'stage';
+    else if (n === 'only_open') out[n] = true;
+    else if (n === 'at') out[n] = '15:00';
+    else out[n] = FALLBACK_TEXT[n] != null ? FALLBACK_TEXT[n] : '값';
+  }
+  return out;
+}
+
+const TOOL_RULES = `너는 픽셀 오피스에서 일하는 AI 직원이고, 아래 도구를 실제로 실행할 수 있다.
+도구를 쓰려면 설명 없이 JSON 한 줄만 출력한다: {"tool":"도구이름","args":{...}}
+도구가 필요 없으면 {"reply":"한국어 존댓말 1~3문장"} 만 출력한다.`;
+
+function toolCatalog() {
+  return TOOL_CATS.map(c => '[' + c + ']\n' + TOOL_META.filter(t => t.c === c).map(t => `- ${t.n}: ${t.d}`).join('\n')).join('\n');
+}
+function buildToolMessages(a, text, obs) {
+  const sys = `${TOOL_RULES}\n\n[사용 가능한 도구 ${TOOL_META.length}개]\n${toolCatalog()}\n\n너의 이름은 ${a.name}, 직책은 ${a.role}. 성격: ${a.persona}. 지금 상태: ${a.stateLabel()}.`;
+  const msgs = [{ role: 'system', content: sys }];
+  a.history.filter(m => m.role === 'user' || m.role === 'assistant').slice(-8).forEach(m => msgs.push({ role: m.role, content: m.content }));
+  msgs.push({ role: 'user', content: text });
+  if (obs) msgs.push({ role: 'user', content: `[방금 실행한 도구 결과]\n${obs}\n이 결과를 자연스럽게 1~3문장으로 전달해. 필요하면 도구를 더 써도 된다.` });
+  return msgs;
+}
+function parseJSONLoose(raw) {
+  if (!raw) return null;
+  const t = String(raw).replace(/^```(?:json)?\s*/i, '').replace(/```$/, '');
+  let start = t.indexOf('{');
+  while (start !== -1) {
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < t.length; i++) {
+      const ch = t[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          try { return JSON.parse(t.slice(start, i + 1)); } catch (e) { break; }
+        }
+      }
+    }
+    start = t.indexOf('{', start + 1);
+  }
+  return null;
+}
+function parseTurn(raw) {
+  const obj = parseJSONLoose(raw);
+  if (obj) {
+    for (const k of ['reply', 'answer', 'message', 'say', 'text']) if (typeof obj[k] === 'string' && obj[k].trim()) return { kind: 'reply', value: obj[k].trim() };
+    if (Array.isArray(obj.tools)) {
+      const calls = obj.tools.filter(o => o && (o.tool || o.name)).map(o => [o.tool || o.name, o.args || o.arguments || {}]);
+      if (calls.length) return { kind: 'calls', value: calls };
+    }
+    if (obj.tool || obj.name) return { kind: 'calls', value: [[obj.tool || obj.name, obj.args || obj.arguments || {}]] };
+  }
+  let clean = String(raw || '').trim().replace(/^```(?:json|text)?\s*|\s*```$/g, '');
+  clean = clean.replace(/^(관찰|observation|assistant)\s*[:：]\s*/i, '').replace(/\{\s*"?(tool|tools)"?.*$/s, '').replace(/\*\*/g, '').trim();
+  return { kind: 'reply', value: clean.slice(0, 400) };
+}
+const obsText = calls => calls.map(c => `- ${c.tool} → ${c.ok ? '성공' : '실패'}: ${c.msg}`).join('\n');
+function composeReply(calls) {
+  if (!calls.length) return '네, 알겠습니다!';
+  const oks = calls.filter(c => c.ok), fails = calls.filter(c => !c.ok);
+  if (!oks.length) return fails[0].msg;
+  const parts = oks.map(c => c.msg);
+  if (fails.length) parts.push(`(참고: ${fails[0].msg})`);
+  return parts.join(' ').slice(0, 260);
+}
+
+async function runToolsTurn(a, text) {
+  const plan = planTools(text);
+  try {
+    const auto = autoDelegateArgs(a, text);       /* 코드 작업은 거의 항상 팀원에게 */
+    if (auto) plan.unshift(['delegate_work', auto]);
+  } catch (e) {}
+  let calls = [];
+  const seen = new Set();
+  for (const [name, args] of plan) {
+    const key = name + JSON.stringify(args || {});
+    if (seen.has(key)) continue;
+    seen.add(key);
+    calls.push(await execTool(a, name, args));
+  }
+  let reply = '', src = '';
+  try {
+    let msgs = buildToolMessages(a, text, obsText(calls));
+    for (let step = 0; step < 2; step++) {
+      const r = await askAI(msgs, text);
+      src = r.src || src;
+      if (!r.text) break;
+      const p = parseTurn(r.text);
+      if (p.kind === 'calls') {
+        const extra = [];
+        for (const [name, args] of p.value.slice(0, 3)) {
+          if (!RUN[name] || seen.has(name + JSON.stringify(args || {}))) continue;
+          seen.add(name + JSON.stringify(args || {}));
+          const c = await execTool(a, name, args);
+          calls.push(c); extra.push(c);
+        }
+        if (extra.length) {
+          msgs = buildToolMessages(a, text, obsText(calls));
+          continue;
+        }
+        reply = composeReply(calls); break;
+      }
+      reply = p.value || ''; break;
+    }
+  } catch (e) { /* 오프라인 */ }
+  if (calls.length && reply) {
+    const leak = calls.some(c => reply.includes(c.tool)) || /^[-*]/.test(reply.trim());
+    const want = (calls.filter(c => c.ok).map(c => c.msg).join(' ').match(/\d+/g) || []);
+    const got = new Set(reply.match(/\d+/g) || []);
+    const onlyInfo = calls.every(c => (TOOL_META.find(t => t.n === c.tool) || {}).c === '정보');
+    if (leak || onlyInfo || want.some(n => !got.has(n))) reply = composeReply(calls);
+  }
+  if (calls.length && (!src || src === 'offline')) reply = composeReply(calls);
+  if (!reply) reply = composeReply(calls);
+  if (!src && calls.length) src = '도구 실행';
+  return { reply, calls, src: src || 'offline' };
+}
+
+/* --------------------------- 세계 초기화/틱 --------------------------- */
+function initWorld() {
+  if (WORLD.seeded) return;
+  WORLD.seeded = true;
+  const saved = (typeof window !== 'undefined') ? window.SAVED_STATE : null;
+  if (saved && Array.isArray(saved.tasks) && saved.tasks.length) {
+    WORLD.tasks = saved.tasks;
+    WORLD.taskNo = Math.max(0, ...saved.tasks.map(t => t.id || 0)) + 1;
+    if (Array.isArray(saved.notes)) WORLD.notes = saved.notes;
+    if (Array.isArray(saved.meetings)) WORLD.meetings = saved.meetings;
+    if (typeof saved.coffee === 'number') WORLD.coffee = saved.coffee;
+  } else if (!WORLD.tasks.length) {  /* 저장된 업무가 있으면 덮어쓰지 않는다 */
+    WORLD.tasks = [
+      { id: WORLD.taskNo++, title: '로그인 리팩터링', priority: '높음', owner: agents[0].name, done: false },
+      { id: WORLD.taskNo++, title: '모바일 레이아웃 QA', priority: '보통', owner: agents[1 % agents.length].name, done: false },
+      { id: WORLD.taskNo++, title: '결제 웹훅 재시도', priority: '긴급', owner: agents[2 % agents.length].name, done: false }
+    ];
+  }
+  WORLD.builds.push({ no: WORLD.buildNo, ok: true, tests: 42, fail: 0, at: nowHM(), by: 'CI' });
+}
+function tickWorld(dt) {
+  WORLD.t += dt;
+  if (WORLD.noticeT > 0) WORLD.noticeT -= dt;
+  const base = WORLD.server.up ? 18 + 14 * Math.sin(WORLD.t * 0.11) + rnd(-2, 2) : 0;
+  WORLD.server.load = Math.max(1, Math.min(99, Math.round(base)));
+  for (const k of Object.keys(WORLD.focus)) {
+    const f = WORLD.focus[k];
+    if (Date.now() >= f.until) {
+      const ag = agents.find(x => String(x.i) === String(k));
+      if (ag) ag.say(`집중 ${f.minutes}분 끝! 🎉`);
+      delete WORLD.focus[k];
+    }
+  }
+}
+function worldBoard() {
+  const last = WORLD.builds[WORLD.builds.length - 1];
+  return [
+    ['빌드', last ? `#${last.no} ${last.ok ? '통과' : '실패'}` : '없음', !!(last && last.ok)],
+    ['서버', WORLD.server.up ? WORLD.server.load + '%' : '다운', WORLD.server.up],
+    ['커피', WORLD.coffee + '%', WORLD.coffee > 20],
+    ['할 일', WORLD.tasks.filter(t => !t.done).length + '개', WORLD.tasks.filter(t => !t.done).length < 6],
+    ['회의', WORLD.meetings.length + '건', true],
+    ['집중', Object.keys(WORLD.focus).length + '명', true]
+  ];
+}
+
+/* ------------------------------ 사무실 보드 ------------------------------ */
+let _boardAt = 0;
+function updateBoard() {
+  const now = Date.now();
+  if (now - _boardAt < 450) return;
+  _boardAt = now;
+  const box = document.getElementById('boardRows');
+  if (!box) return;
+  const rows = worldBoard();
+  box.innerHTML = rows.map(([k, v, ok]) =>
+    `<div class="brow"><span class="dot${ok ? '' : ' warn'}"></span>${k}<b>${v}</b></div>`).join('');
+}
+
+/* ------------------------------ 도구 패널 UI ------------------------------ */
+const TP = { cat: '전체', sel: 0, scroll: 0, q: '' };
+function tpItems() {
+  const q = TP.q.trim().toLowerCase();
+  return TOOL_META.filter(t => (TP.cat === '전체' || t.c === TP.cat) &&
+    (!q || t.n.toLowerCase().includes(q) || t.d.toLowerCase().includes(q) || t.c.toLowerCase().includes(q)));
+}
+function openTools() {
+  initWorld();
+  $('mTools').classList.add('show');
+  renderTools();
+}
+function closeTools() { $('mTools').classList.remove('show'); }
+function renderTools() {
+  const a = agents[selected];
+  const items = tpItems();
+  TP.sel = Math.max(0, Math.min(TP.sel, items.length - 1));
+
+  // 분류 칩
+  const chips = $('tChips'); chips.innerHTML = '';
+  ['전체', ...TOOL_CATS].forEach(c => {
+    const n = c === '전체' ? TOOL_META.length : TOOL_META.filter(t => t.c === c).length;
+    const b = document.createElement('button');
+    b.textContent = `${c} ${n}`;
+    if (c === TP.cat) b.className = 'on';
+    b.onclick = () => { TP.cat = c; TP.sel = 0; TP.scroll = 0; renderTools(); };
+    chips.appendChild(b);
+  });
+
+  // 목록
+  const list = $('tList'); list.innerHTML = '';
+  items.forEach((t, i) => {
+    const d = document.createElement('div');
+    d.className = 'trow' + (i === TP.sel ? ' on' : '');
+    d.innerHTML = `<b>${t.n}</b><span>${t.d}</span>`;
+    d.onclick = () => { TP.sel = i; renderTools(); };
+    d.ondblclick = () => { runToolFromUI(t.n); };
+    list.appendChild(d);
+  });
+  const cur = items[TP.sel];
+  if (cur) { const el = list.children[TP.sel]; if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); }
+
+  // 상세
+  const det = $('tDetail');
+  if (!cur) det.innerHTML = '<div class="note">해당하는 도구가 없어요.</div>';
+  else {
+    det.innerHTML = `<h3>${cur.n} <em>[${cur.c}]</em></h3>
+      <div class="note" style="margin:-2px 0 6px">${CAT_DESC[cur.c] || ''}</div>
+      <p>${cur.d}</p>
+      <div class="tparams">${cur.p.length ? cur.p.map(p => `<div><code>${p[0]}</code> <span>${p[1]}${p[5] && p[5].length ? ' · ' + p[5].join('/') : ''}</span> <i>${p[3] ? '필수' : '선택'}</i><br><small>${p[2] || ''}</small></div>`).join('') : '<div class="note">인자 없음</div>'}</div>
+      ${cur.u ? `<div class="note">예: “${cur.u}”</div>` : ''}`;
+  }
+
+  // 로그
+  const log = $('tLog');
+  log.innerHTML = WORLD.log.slice(-6).reverse().map(c =>
+    `<div class="${c.ok ? 'ok' : 'bad'}">${c.at} ${c.ok ? 'OK' : '!!'} ${c.agent}→${c.tool} · ${c.msg}</div>`).join('')
+    || '<div class="note">아직 호출 기록이 없어요</div>';
+  $('tWho').textContent = a ? `${a.name} · ${a.role}` : '';
+}
+async function runToolFromUI(name) {
+  const a = agents[selected];
+  const meta = TOOL_META.find(t => t.n === name);
+  if (!a || !meta) return;
+  const args = defaultArgs(meta, a);
+  $('tRun').disabled = true;
+  const c = await execTool(a, name, args);
+  $('tRun').disabled = false;
+  renderTools();
+  if (chatOpen && agents[selected] === a) { a.history.push({ role: 'tool', content: `${c.tool} → ${c.ok ? '성공' : '실패'}: ${c.msg}` }); renderLog(); }
+  toast(`${c.ok ? '✅' : '⚠️'} ${c.tool}: ${c.msg}`);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 't' || e.key === 'T') {
+    if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    if ($('mTools').classList.contains('show')) closeTools(); else openTools();
+  }
+  if (!$('mTools').classList.contains('show')) return;
+  if (e.key === 'Escape') { closeTools(); e.preventDefault(); return; }
+  const items = tpItems();
+  if (e.key === 'ArrowDown') { TP.sel = Math.min(items.length - 1, TP.sel + 1); renderTools(); e.preventDefault(); }
+  if (e.key === 'ArrowUp') { TP.sel = Math.max(0, TP.sel - 1); renderTools(); e.preventDefault(); }
+  if (e.key === 'Enter') { if (items[TP.sel]) runToolFromUI(items[TP.sel].n); e.preventDefault(); }
+});
+
+
+/* ------------------------------ 초기 연결 ------------------------------ */
+try {
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+  on('btnTools', openTools);
+  on('tClose', closeTools);
+  on('tDone', closeTools);
+  on('tRun', () => { const it = tpItems(); if (it[TP.sel]) runToolFromUI(it[TP.sel].n); });
+  const sIn = document.getElementById('tSearch');
+  if (sIn) sIn.oninput = e => { TP.q = e.target.value; TP.sel = 0; renderTools(); };
+  initWorld();
+  updateBoard();
+} catch (e) { /* 헤드리스 환경 */ }

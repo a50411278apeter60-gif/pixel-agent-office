@@ -1,0 +1,154 @@
+package com.pixeloffice.agent;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.Window;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebChromeClient;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+/**
+ * Pixel Agent Office - Android WebView 래퍼
+ *
+ * assets 를 작은 로컬 HTTP 서버(127.0.0.1)로 서빙하고 그 주소를 WebView 에 띄운다.
+ * 이렇게 하면 WASM 런타임 로드와 모델 다운로드가 file:// 제약 없이 동작해서,
+ * 앱이 로컬 모델을 직접 띄울 수 있다(외부 서버 불필요).
+ */
+public class MainActivity extends Activity {
+
+    private WebView web;
+    private LocalServer server;
+    private TermuxBridge termux;
+
+    /** JS 에서 window.PAO.* 로 네이티브 기능을 쓴다. */
+    public class Bridge {
+        @JavascriptInterface
+        public boolean isNative() { return true; }
+
+        @JavascriptInterface
+        public String platform() { return "android"; }
+
+        /* ---------------- Termux (셸/파이썬/pip) ---------------- */
+        @JavascriptInterface
+        public boolean termuxAvailable() { return termux != null && termux.available(); }
+
+        @JavascriptInterface
+        public boolean termuxOpen() { return termux != null && termux.openTermux(); }
+
+        @JavascriptInterface
+        public String termuxRun(String id, String cmd, String workdir, int timeoutSec) {
+            return termux == null ? "NO_TERMUX" : termux.run(cmd, workdir, timeoutSec);
+        }
+
+        @JavascriptInterface
+        public String termuxPoll(String id) {
+            return termux == null ? "{\"done\":false}" : termux.poll(id);
+        }
+
+        /* ---------------- 앱 저장소 파일 ---------------- */
+        @JavascriptInterface
+        public String workspacePath() { return termux == null ? "" : termux.workspacePath(); }
+
+        @JavascriptInterface
+        public String dataPath() { return termux == null ? "" : termux.dataPath(); }
+
+        @JavascriptInterface
+        public boolean hasAllFiles() { return termux != null && termux.hasAllFiles(); }
+
+        @JavascriptInterface
+        public boolean requestAllFiles() { return termux != null && termux.requestAllFiles(); }
+
+        @JavascriptInterface
+        public boolean fileWrite(String path, String content) {
+            return termux != null && termux.fileWrite(path, content);
+        }
+
+        @JavascriptInterface
+        public String fileRead(String path, int maxChars) {
+            return termux == null ? "" : termux.fileRead(path, maxChars);
+        }
+
+        @JavascriptInterface
+        public String fileList(String path) { return termux == null ? "" : termux.fileList(path); }
+
+        @JavascriptInterface
+        public boolean fileDelete(String path) { return termux != null && termux.fileDelete(path); }
+
+        @JavascriptInterface
+        public boolean openExternal(String target) {
+            return termux != null && termux.openExternal(target);
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        Window w = getWindow();
+        w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            w.setStatusBarColor(Color.parseColor("#12141e"));
+            w.setNavigationBarColor(Color.parseColor("#12141e"));
+        }
+
+        web = new WebView(this);
+        web.setBackgroundColor(Color.parseColor("#12141e"));
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
+        s.setAllowFileAccessFromFileURLs(true);
+        s.setAllowUniversalAccessFromFileURLs(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+        s.setUseWideViewPort(false);
+        s.setLoadWithOverviewMode(false);
+        s.setTextZoom(100);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+        web.setWebViewClient(new WebViewClient());
+        web.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
+        termux = new TermuxBridge(getApplicationContext());
+        /* prompt()/alert()/console 이 WebView 에서도 동작하도록 */
+        web.setWebChromeClient(new WebChromeClient());
+        web.addJavascriptInterface(new Bridge(), "PAO");
+        setContentView(web);
+
+        String url = "file:///android_asset/index.html";
+        try {
+            server = new LocalServer(getApplicationContext());
+            int port = server.start();
+            url = "http://127.0.0.1:" + port + "/index.html";
+        } catch (Exception e) {
+            server = null;   /* 서버 실패 시 file:// 로 폴백 (모델은 비활성) */
+        }
+        web.loadUrl(url);
+    }
+
+    @Override
+    public void onBackPressed() {
+        finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (server != null) { server.stop(); server = null; }
+        termux = null;
+        if (web != null) {
+            web.destroy();
+            web = null;
+        }
+        super.onDestroy();
+    }
+}

@@ -1,0 +1,431 @@
+"""
+local_llm.py -- 내장 로컬 LLM 런타임 (외부 서버 탐색 없음)
+
+앱이 스스로:
+  1) OS에 맞는 llama.cpp 실행 파일을 내려받아 압축을 풀고
+  2) GGUF 모델 파일을 내려받은 뒤
+  3) 자기 프로세스로 llama-server 를 띄워 127.0.0.1 의 임의 포트에 바인딩하고
+  4) 앱이 종료될 때 자식 프로세스를 함께 정리합니다.
+
+사용자는 Ollama 같은 서버를 따로 설치/실행할 필요가 없습니다.
+(llama-cpp-python 이 설치되어 있으면 프로세스 없이 파이썬 안에서 바로 추론합니다.)
+
+저장 위치: ~/.pixel_agent_office/{models,runtime}
+"""
+
+from __future__ import annotations
+
+import atexit
+import json
+import os
+import platform
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.request
+import zipfile
+
+try:
+    import paths as _paths
+    _paths.migrate()
+    APP_DIR = str(_paths.DATA_DIR)
+    MODEL_DIR = str(_paths.MODEL_DIR)
+    RUNTIME_DIR = str(_paths.RUNTIME_DIR)
+    LOG_PATH = str(_paths.LOG_PATH)
+except Exception:                                              # noqa: BLE001
+    APP_DIR = os.path.join(os.path.expanduser("~"), ".pixel_agent_office")
+    MODEL_DIR = os.path.join(APP_DIR, "models")
+    RUNTIME_DIR = os.path.join(APP_DIR, "runtime")
+    LOG_PATH = os.path.join(APP_DIR, "llama-server.log")
+
+LLAMA_TAG = "b13171"
+_GH = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}"
+_HF = "https://huggingface.co"
+
+# id -> (표시 이름, 파일명, URL, 대략 크기(MB), 설명)
+MODELS = {
+    "qwen2.5-1.5b": (
+        "Qwen2.5 1.5B", "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+        f"{_HF}/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+        940, "한국어 자연스러움 · 추천",
+    ),
+    "qwen2.5-0.5b": (
+        "Qwen2.5 0.5B", "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        f"{_HF}/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        469, "빠름 · 저사양",
+    ),
+    "smollm2-360m": (
+        "SmolLM2 360M", "SmolLM2-360M-Instruct-Q4_K_M.gguf",
+        f"{_HF}/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf",
+        258, "초경량 · 가장 빠름",
+    ),
+}
+DEFAULT_MODEL = "qwen2.5-1.5b"
+
+# (system, machine) -> (파일명, 압축형식)
+RUNTIMES = {
+    ("Linux", "x86_64"): (f"llama-{LLAMA_TAG}-bin-ubuntu-x64.tar.gz", "tar"),
+    ("Linux", "aarch64"): (f"llama-{LLAMA_TAG}-bin-ubuntu-arm64.tar.gz", "tar"),
+    ("Linux", "arm64"): (f"llama-{LLAMA_TAG}-bin-ubuntu-arm64.tar.gz", "tar"),
+    ("Windows", "AMD64"): (f"llama-{LLAMA_TAG}-bin-win-cpu-x64.zip", "zip"),
+    ("Windows", "x86_64"): (f"llama-{LLAMA_TAG}-bin-win-cpu-x64.zip", "zip"),
+    ("Windows", "ARM64"): (f"llama-{LLAMA_TAG}-bin-win-cpu-arm64.zip", "zip"),
+    ("Darwin", "arm64"): (f"llama-{LLAMA_TAG}-bin-macos-arm64.tar.gz", "tar"),
+    ("Darwin", "x86_64"): (f"llama-{LLAMA_TAG}-bin-macos-x64.tar.gz", "tar"),
+}
+
+STATE = {
+    "state": "idle",      # idle | downloading | extracting | starting | ready | error
+    "progress": 0.0,
+    "message": "아직 준비되지 않음",
+    "model": DEFAULT_MODEL,
+    "engine": "",
+}
+_lock = threading.Lock()
+_boot_thread: threading.Thread | None = None
+_proc: subprocess.Popen | None = None
+_port: int | None = None
+_llm = None            # llama-cpp-python 인스턴스 (있으면)
+_ready = threading.Event()
+
+
+# ------------------------------------------------------------------ util --
+def _set(**kw):
+    with _lock:
+        STATE.update(kw)
+
+
+def status() -> dict:
+    with _lock:
+        return dict(STATE)
+
+
+def is_ready() -> bool:
+    return _ready.is_set() and (STATE["state"] == "ready")
+
+
+def is_busy() -> bool:
+    return STATE["state"] in ("downloading", "extracting", "starting")
+
+
+def model_path(model_id: str | None = None) -> str:
+    mid = model_id or STATE["model"]
+    return os.path.join(MODEL_DIR, MODELS[mid][1])
+
+
+def has_model(model_id: str | None = None) -> bool:
+    p = model_path(model_id)
+    return os.path.exists(p) and os.path.getsize(p) > 1_000_000
+
+
+def runtime_binary() -> str | None:
+    key = (platform.system(), platform.machine())
+    entry = RUNTIMES.get(key)
+    if not entry:
+        return None
+    name = "llama-server.exe" if platform.system() == "Windows" else "llama-server"
+    for root, _dirs, files in os.walk(RUNTIME_DIR):
+        if name in files:
+            return os.path.join(root, name)
+    return None
+
+
+def runtime_supported() -> bool:
+    return (platform.system(), platform.machine()) in RUNTIMES
+
+
+# -------------------------------------------------------------- download --
+def _download(url: str, dest: str, label: str, lo: float = 0.0, hi: float = 1.0) -> None:
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".part"
+    req = urllib.request.Request(url, headers={"User-Agent": "pixel-agent-office/2.0"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        got = 0
+        while True:
+            chunk = r.read(262144)
+            if not chunk:
+                break
+            f.write(chunk)
+            got += len(chunk)
+            if total:
+                frac = got / total
+                _set(progress=lo + (hi - lo) * frac,
+                     message=f"{label} 내려받는 중 {got // 1048576}/{total // 1048576}MB")
+            else:
+                _set(progress=lo + (hi - lo) * 0.5,
+                     message=f"{label} 내려받는 중 {got // 1048576}MB")
+    os.replace(tmp, dest)
+
+
+def _safe_extract(archive: str, kind: str, dest: str) -> None:
+    os.makedirs(dest, exist_ok=True)
+    dest_abs = os.path.abspath(dest)
+
+    def _ok(name: str) -> bool:
+        target = os.path.abspath(os.path.join(dest, name))
+        return target.startswith(dest_abs)
+
+    if kind == "zip":
+        with zipfile.ZipFile(archive) as z:
+            for m in z.infolist():
+                if _ok(m.filename):
+                    z.extract(m, dest)
+    else:
+        with tarfile.open(archive, "r:*") as t:
+            members = [m for m in t.getmembers() if _ok(m.name)]
+            try:
+                t.extractall(dest, members=members, filter="data")
+            except TypeError:
+                t.extractall(dest, members=members)
+    if platform.system() != "Windows":
+        for root, _d, files in os.walk(dest):
+            for f in files:
+                if f.startswith("llama-") or f.startswith("lib") or "." not in f:
+                    try:
+                        os.chmod(os.path.join(root, f), 0o755)
+                    except Exception:
+                        pass
+
+
+def ensure_runtime() -> str | None:
+    """런타임 실행 파일 경로를 반환. 없으면 내려받는다."""
+    binary = runtime_binary()
+    if binary:
+        return binary
+    key = (platform.system(), platform.machine())
+    if key not in RUNTIMES:
+        _set(state="error", message=f"지원하지 않는 OS: {key[0]} {key[1]}")
+        return None
+    fname, kind = RUNTIMES[key]
+    os.makedirs(RUNTIME_DIR, exist_ok=True)
+    archive = os.path.join(RUNTIME_DIR, fname)
+    _set(state="downloading", progress=0.0, message="로컬 AI 런타임 내려받는 중")
+    if not os.path.exists(archive):
+        _download(f"{_GH}/{fname}", archive, "런타임", 0.0, 0.12)
+    _set(state="extracting", message="런타임 압축 푸는 중")
+    _safe_extract(archive, kind, RUNTIME_DIR)
+    try:
+        os.remove(archive)
+    except Exception:
+        pass
+    return runtime_binary()
+
+
+def ensure_model(model_id: str | None = None) -> str | None:
+    mid = model_id or STATE["model"]
+    if mid not in MODELS:
+        mid = DEFAULT_MODEL
+    path = model_path(mid)
+    if has_model(mid):
+        return path
+    _set(state="downloading", model=mid, progress=0.12, message=f"{MODELS[mid][0]} 내려받는 중")
+    _download(MODELS[mid][2], path, MODELS[mid][0], 0.12, 1.0)
+    return path
+
+
+# ----------------------------------------------------------------- serve --
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def _health(port: int, timeout: float = 1.0) -> bool:
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/health",
+                                     headers={"User-Agent": "pixel-agent-office/2.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return b'"ok"' in r.read(200)
+    except Exception:
+        return False
+
+
+def _threads() -> int:
+    """속도 우선: 코어-1 (최소 2, 최대 8)."""
+    n = os.cpu_count() or 4
+    return max(2, min(8, n - 1 if n > 2 else 2))
+
+
+def _warmup() -> None:
+    """모델 그래프를 미리 한 번 돌려 첫 응답 지연을 줄인다."""
+    try:
+        if _llm is not None:
+            _llm.create_chat_completion(messages=[{"role": "user", "content": "hi"}],
+                                        max_tokens=1, temperature=0.0)
+            return
+        if _port:
+            payload = {"model": "local", "messages": [{"role": "user", "content": "hi"}],
+                       "max_tokens": 1, "temperature": 0.0, "stream": False}
+            req = urllib.request.Request(f"http://127.0.0.1:{_port}/v1/chat/completions",
+                                         data=json.dumps(payload).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=60).read()
+    except Exception:
+        pass
+
+
+def _boot(model_id: str | None = None):
+    global _proc, _port, _llm
+    try:
+        if model_id:
+            _set(model=model_id)
+        mid = STATE["model"]
+        # 1) llama-cpp-python 이 있으면 프로세스 없이 인프로세스로
+        path = ensure_model(mid)
+        if not path:
+            return
+        try:
+            from llama_cpp import Llama  # type: ignore
+
+            _set(state="starting", progress=1.0, message="모델 메모리에 올리는 중")
+            _llm = Llama(model_path=path, n_ctx=1536, n_batch=256, n_threads=_threads(), verbose=False)
+            _warmup()
+            _set(state="ready", progress=1.0, engine="llama-cpp-python",
+                 message=f"내장 모델 준비 완료 · {MODELS[mid][0]}")
+            _ready.set()
+            return
+        except Exception:
+            _llm = None
+
+        # 2) 앱이 직접 llama-server 프로세스를 띄운다
+        binary = ensure_runtime()
+        if not binary:
+            return
+        _set(state="starting", progress=1.0, message="로컬 서버 띄우는 중")
+        port = _free_port()
+        rdir = os.path.dirname(binary)
+        env = os.environ.copy()
+        if platform.system() == "Linux":
+            env["LD_LIBRARY_PATH"] = rdir + (":" + env.get("LD_LIBRARY_PATH", "")
+                                             if env.get("LD_LIBRARY_PATH") else "")
+        cmd = [binary, "-m", path, "-c", "1536", "-b", "256", "-t", str(_threads()),
+               "--host", "127.0.0.1", "--port", str(port), "--no-webui"]
+        os.makedirs(APP_DIR, exist_ok=True)
+        log = open(LOG_PATH, "ab")
+        creationflags = 0
+        if platform.system() == "Windows":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        _proc = subprocess.Popen(cmd, cwd=rdir, env=env, stdout=log, stderr=log,
+                                 stdin=subprocess.DEVNULL, creationflags=creationflags)
+        _port = port
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            if _proc.poll() is not None:
+                _set(state="error", message=f"로컬 서버가 종료됨 (로그: {LOG_PATH})")
+                return
+            if _health(port):
+                _warmup()
+                _set(state="ready", progress=1.0, engine="llama-server",
+                     message=f"내장 모델 준비 완료 · {MODELS[mid][0]} (포트 {port})")
+                _ready.set()
+                return
+            time.sleep(0.6)
+        _set(state="error", message="로컬 서버 응답 없음 (모델 로딩 시간 초과)")
+    except Exception as e:  # pragma: no cover
+        _set(state="error", message=f"내장 모델 실패: {type(e).__name__}: {e}")
+
+
+def start(model_id: str | None = None, block: bool = False) -> None:
+    """백그라운드에서 런타임+모델 준비 후 로컬 추론 서버를 띄운다."""
+    global _boot_thread
+    if is_ready():
+        return
+    if _boot_thread and _boot_thread.is_alive():
+        return
+    _ready.clear()
+    _boot_thread = threading.Thread(target=_boot, args=(model_id,), daemon=True,
+                                    name="local-llm-boot")
+    _boot_thread.start()
+    if block:
+        _boot_thread.join(timeout=300)
+
+
+def autostart() -> bool:
+    """이미 내려받은 모델이 있으면 앱 시작 시 조용히 띄운다."""
+    if is_ready() or is_busy():
+        return False
+    if has_model():
+        start()
+        return True
+    _set(state="idle", message="내장 모델을 아직 내려받지 않았습니다")
+    return False
+
+
+def stop():
+    global _proc, _port, _llm
+    _ready.clear()
+    if _proc and _proc.poll() is None:
+        try:
+            _proc.terminate()
+            _proc.wait(timeout=5)
+        except Exception:
+            try:
+                _proc.kill()
+            except Exception:
+                pass
+    _proc = None
+    _port = None
+    _llm = None
+    _set(state="idle", message="내장 모델 중지됨")
+
+
+# ------------------------------------------------------------------ chat --
+def wait_ready(seconds: float = 0.0) -> bool:
+    if is_ready():
+        return True
+    if seconds <= 0:
+        return False
+    return _ready.wait(seconds)
+
+
+def chat(messages: list[dict], max_tokens: int = 120, temperature: float = 0.8,
+         wait: float = 0.0) -> str | None:
+    """내장 모델로 답변 생성. 준비 전이면 (필요 시 기다렸다가) None."""
+    if not is_ready():
+        if has_model():
+            start()
+        if not wait_ready(wait):
+            return None
+    if _llm is not None:
+        try:
+            out = _llm.create_chat_completion(
+                messages=messages, max_tokens=max_tokens, temperature=temperature)
+            return (out["choices"][0]["message"]["content"] or "").strip() or None
+        except Exception:
+            return None
+    if not _port:
+        return None
+    payload = {"model": "local", "messages": messages, "temperature": temperature,
+               "max_tokens": max_tokens, "stream": False}
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{_port}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "User-Agent": "pixel-agent-office/2.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            obj = json.loads(r.read().decode("utf-8", "replace"))
+        return (obj["choices"][0]["message"]["content"] or "").strip() or None
+    except Exception:
+        return None
+
+
+def source_label() -> str:
+    st = status()
+    mid = st.get("model", DEFAULT_MODEL)
+    name = MODELS.get(mid, (mid,))[0]
+    return f"내장 {name}"
+
+
+def cleanup_hint() -> str:
+    return APP_DIR
+
+
+atexit.register(stop)

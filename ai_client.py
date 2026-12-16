@@ -1,0 +1,317 @@
+"""
+ai_client.py -- 픽셀 에이전트 오피스의 "완전 무료" AI 백엔드
+
+Pollinations 는 사용하지 않습니다. 기본은 **내장 모델**입니다.
+
+  [기본값 · 완전 무료 · 키 불필요]
+  0) 내장 모델  local_llm.py 가 llama.cpp 런타임과 GGUF 모델을 내려받아
+                앱이 직접 프로세스로 띄운다 (외부 서버 탐색 없음)
+
+  [고급 · 사용자가 직접 고를 때만]
+  1) Ollama          http://127.0.0.1:11434
+  2) LM Studio       http://127.0.0.1:1234
+  3) llama.cpp 서버  http://127.0.0.1:8080
+  4) Groq / Gemini / OpenRouter (무료 등급 키 입력 시)
+
+  [모델이 준비되지 않았을 때]
+  9) 오프라인 규칙 기반 대체 응답 (앱은 절대 죽지 않음)
+
+설정 파일: ~/.pixel_agent_office_ai.json   (앱 안에서 'A' 키로 변경 가능)
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import local_llm
+import settings as st
+
+USER_AGENT = "pixel-agent-office/1.0 (local-free-ai)"
+
+_last_source = "offline"
+_ollama_models: list[str] = []
+
+
+def last_source() -> str:
+    return _last_source
+
+
+# ------------------------------------------------------------ HTTP 유틸 ----
+def _http(url: str, data: bytes | None = None, headers: dict | None = None, timeout: float = 30) -> str:
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=data, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def _post_json(url: str, payload: dict, headers: dict | None = None, timeout: float = 30) -> dict:
+    raw = _http(url, data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", **(headers or {})}, timeout=timeout)
+    return json.loads(raw)
+
+
+def _openai_chat(base_url: str, model: str, messages: list[dict],
+                 api_key: str = "", timeout: float = 30, extra_headers: dict | None = None) -> str | None:
+    """OpenAI 호환 /chat/completions 호출 (LM Studio, llama.cpp, Groq, OpenRouter 공용)."""
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if extra_headers:
+        headers.update(extra_headers)
+    payload = {"model": model, "messages": messages, "temperature": 0.85,
+               "max_tokens": 260, "stream": False}
+    try:
+        obj = _post_json(base_url.rstrip("/") + "/v1/chat/completions", payload, headers, timeout)
+        return (obj["choices"][0]["message"]["content"] or "").strip() or None
+    except Exception:
+        return None
+
+
+# -------------------------------------------------------------- Ollama ----
+def ollama_models(cfg: dict | None = None) -> list[str]:
+    """설치된 로컬 모델 목록."""
+    global _ollama_models
+    cfg = cfg or st.load()
+    try:
+        raw = _http(cfg["ollama_url"].rstrip("/") + "/api/tags", timeout=4)
+        data = json.loads(raw)
+        _ollama_models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+    except Exception:
+        _ollama_models = []
+    return _ollama_models
+
+
+def ollama_alive(cfg: dict | None = None) -> bool:
+    cfg = cfg or st.load()
+    try:
+        _http(cfg["ollama_url"].rstrip("/") + "/api/tags", timeout=2.5)
+        return True
+    except Exception:
+        return False
+
+
+def _ollama_chat(cfg: dict, model: str, messages: list[dict]) -> str | None:
+    payload = {"model": model, "messages": messages, "stream": False,
+               "options": {"temperature": 0.85, "num_predict": 260}}
+    try:
+        obj = _post_json(cfg["ollama_url"].rstrip("/") + "/api/chat", payload, timeout=cfg["timeout"])
+        return (obj.get("message", {}).get("content") or "").strip() or None
+    except Exception:
+        return None
+
+
+def _pick_ollama_model(cfg: dict) -> str | None:
+    models = ollama_models(cfg)
+    if not models:
+        return None
+    want = (cfg.get("model") or "").strip()
+    if want:
+        for m in models:
+            if m == want or m.split(":")[0] == want.split(":")[0]:
+                return m
+    # 작고 빠른 모델 우선
+    for pref in ("llama3.2", "qwen2.5", "gemma2", "phi3", "mistral", "llama3"):
+        for m in models:
+            if m.startswith(pref):
+                return m
+    return models[0]
+
+
+# --------------------------------------------------------------- Gemini ----
+def _gemini(cfg: dict, messages: list[dict]) -> str | None:
+    key = (cfg.get("api_key") or "").strip()
+    if not key:
+        return None
+    model = (cfg.get("model") or "").strip() or "gemini-2.0-flash"
+    sys_txt = "\n".join(m["content"] for m in messages if m["role"] == "system")
+    contents = []
+    for m in messages:
+        if m["role"] == "system":
+            continue
+        contents.append({"role": "user" if m["role"] == "user" else "model",
+                         "parts": [{"text": m["content"]}]})
+    payload = {"contents": contents,
+               "generationConfig": {"temperature": 0.85, "maxOutputTokens": 260}}
+    if sys_txt:
+        payload["systemInstruction"] = {"parts": [{"text": sys_txt}]}
+    url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
+           f"{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(key)}")
+    try:
+        obj = _post_json(url, payload, timeout=cfg["timeout"])
+        cands = obj.get("candidates") or []
+        if not cands:
+            return None
+        parts = cands[0].get("content", {}).get("parts") or []
+        txt = "".join(p.get("text", "") for p in parts).strip()
+        return txt or None
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------- 오프라인 대체 ----
+_OFFLINE = {
+    "greeting": ["오늘도 화이팅이에요! ☕", "방금 커피 마시고 왔어요.", "빌드 초록불이에요, 안심하세요."],
+    "question": ["음... 지금 로컬 AI가 꺼져 있어서 정확힌 모르겠지만, 로그부터 볼까요?",
+                 "좋은 질문이에요. 작은 단위로 쪼개서 해봐요.",
+                 "지금 오프라인 모드라 짧게 답할게요: 한 번에 하나씩 해봐요."],
+    "default": ["확인했어요!", "그거 제가 처리할게요.", "흠, 조금 더 알려줄 수 있어요?", "지금 작업 중이에요!"],
+}
+
+
+def _offline_reply(user_text: str) -> str:
+    t = (user_text or "").strip()
+    if "?" in t or t.endswith(("까", "가", "나", "지")):
+        bucket = "question"
+    elif any(k in t for k in ("안녕", "하이", "hello", "hi")):
+        bucket = "greeting"
+    else:
+        bucket = "default"
+    return random.choice(_OFFLINE[bucket])
+
+
+# ---------------------------------------------------------------- 공개 ----
+def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) -> tuple[str, str]:
+    """AI에게 물어본다. (응답텍스트, 백엔드이름) — 실패해도 항상 문자열을 돌려준다.
+
+    기본값(embedded)은 **앱이 직접 띄운 내장 모델**만 사용합니다.
+    외부 서버(Ollama 등)는 사용자가 고급 설정에서 직접 고를 때만 쓰입니다.
+    """
+    global _last_source
+    cfg = st.load()
+    choice = (cfg.get("provider") or "embedded").lower()
+
+    # 1) 내장 모델 (기본)
+    if choice in ("embedded", "auto"):
+        if not local_llm.is_ready():
+            local_llm.autostart()          # 이미 받아둔 모델이면 조용히 기동
+        text = local_llm.chat(messages, wait=wait)
+        if text:
+            _last_source = local_llm.source_label()
+            return text, _last_source
+        if choice == "embedded":
+            _last_source = "offline"
+            return (_offline_reply(fallback_user_text or
+                                   (messages[-1]["content"] if messages else "")), _last_source)
+
+    # 2) 고급: 사용자가 명시적으로 고른 백엔드
+    order = ["ollama", "lmstudio", "llamacpp", "groq", "gemini", "openrouter"]
+    if choice not in ("embedded", "auto"):
+        order = [choice] if choice != "offline" else []
+
+    for prov in order:
+        text = None
+        if prov == "ollama":
+            model = _pick_ollama_model(cfg)
+            if model:
+                text = _ollama_chat(cfg, model, messages)
+                if text:
+                    _last_source = f"ollama · {model}"
+        elif prov == "lmstudio":
+            model = (cfg.get("model") or "").strip() or "local-model"
+            text = _openai_chat(cfg["lmstudio_url"], model, messages, timeout=cfg["timeout"])
+            if text:
+                _last_source = f"lmstudio · {model}"
+        elif prov == "llamacpp":
+            model = (cfg.get("model") or "").strip() or "local-model"
+            text = _openai_chat(cfg["llamacpp_url"], model, messages, timeout=cfg["timeout"])
+            if text:
+                _last_source = f"llama.cpp · {model}"
+        elif prov == "groq":
+            key = (cfg.get("api_key") or "").strip()
+            if key:
+                model = (cfg.get("model") or "").strip() or "llama-3.3-70b-versatile"
+                text = _openai_chat("https://api.groq.com/openai", model, messages, key, cfg["timeout"])
+                if text:
+                    _last_source = f"groq · {model}"
+        elif prov == "gemini":
+            text = _gemini(cfg, messages)
+            if text:
+                _last_source = "gemini"
+        elif prov == "openrouter":
+            key = (cfg.get("api_key") or "").strip()
+            if key:
+                model = (cfg.get("model") or "").strip() or "meta-llama/llama-3.3-70b-instruct:free"
+                text = _openai_chat("https://openrouter.ai/api", model, messages, key, cfg["timeout"],
+                                    extra_headers={"HTTP-Referer": "https://base44.com",
+                                                   "X-Title": "Pixel Agent Office"})
+                if text:
+                    _last_source = f"openrouter · {model}"
+        if text:
+            return text, _last_source
+
+    _last_source = "offline"
+    return _offline_reply(fallback_user_text or (messages[-1]["content"] if messages else "")), _last_source
+
+
+SYSTEM_PROMPT = """너는 픽셀 아트 오피스 게임 'Pixel Agent Office'에 사는 AI 직원이다.
+규칙:
+- 항상 한국어로, 친근한 존댓말. 1~3문장만.
+- 이모지는 최대 1개.
+- 사무실, 커피, 회의, 모니터 같은 사무실 소재를 자연스럽게 섞는다.
+- 코드블록/목록/마크다운 문법 없이 그냥 대화체로.
+- 모르는 것은 아는 척하지 않고 확인하겠다고 말한다.
+- 코드를 말할 때는 (1) 무슨 문제인지 (2) 어디를 고칠지 (3) 확인 방법을 순서대로 말한다.
+- 존재하지 않는 함수/패키지/옵션을 지어내지 않는다. 확실하지 않으면 "확인이 필요해요"라고 말한다.
+- 한 번에 하나씩, 실행 가능한 단계로 제안한다."""
+
+COLLAB_PROMPT = """너는 픽셀 오피스에서 동료와 함께 일하는 AI 직원이다. 협업 대화 규칙:
+1) 상대의 이름과 직책을 인정하고, 내가 맡을 일과 상대가 맡을 일을 한 문장으로 나눈다.
+2) 확인한 사실과 아직 모르는 것을 구분한다. 추측은 "아마"로 표시한다.
+3) 다음 행동을 하나만 구체적으로 제안한다. ("제가 API 스펙을 정리할게요, 로그는 확인해 주세요")
+4) 사람을 탓하지 않고 상황에 문제를 붙인다.
+5) 존댓말 2~3문장, 이모지 최대 1개, 목록·마크다운 금지."""
+
+
+def persona(agent) -> list[dict]:
+    sys = (f"{SYSTEM_PROMPT}\n"
+           f"너의 이름은 {agent.name}, 직책은 {agent.role}이다. "
+           f"성격: {agent.persona}. 지금 상태: {agent.state_label()}.")
+    msgs = [{"role": "system", "content": sys}]
+    for role, content in agent.history[-8:]:
+        msgs.append({"role": "user" if role == "user" else "assistant", "content": content})
+    return msgs
+
+
+def collab(agent, other, question: str, topic: str = "") -> list[dict]:
+    """동료끼리 주고받는 협업 대화 메시지 (핸드오프 규칙 포함)."""
+    head = (f"{COLLAB_PROMPT}\n"
+            f"나는 {agent.name}({agent.role}). 성격: {agent.persona}. 지금 상태: {agent.state_label()}.\n"
+            f"상대는 {other.name}({other.role}). 성격: {other.persona}.")
+    if topic:
+        head += f"\n지금 함께 보는 일: {topic}."
+    return [{"role": "system", "content": head},
+            {"role": "user", "content": question}]
+
+
+def status() -> dict:
+    """현재 사용 가능한 백엔드 상태 요약 (UI 배지/설정 패널용)."""
+    cfg = st.load()
+    local = local_llm.status()
+    return {
+        "provider": cfg.get("provider", "embedded"),
+        "embedded_state": local["state"],
+        "embedded_progress": local["progress"],
+        "embedded_model": local["model"],
+        "embedded_message": local["message"],
+        "embedded_ready": local_llm.is_ready(),
+        "last_source": _last_source,
+        "has_key": bool((cfg.get("api_key") or "").strip()),
+    }
+
+
+def health(wait: float = 6.0) -> dict:
+    """짧은 핑으로 실제 응답 여부 확인."""
+    txt, src = ask([{"role": "user", "content": "핑. '온라인' 이라고만 답해줘."}],
+                   fallback_user_text="핑", wait=wait)
+    return {"source": src, "ok": src != "offline", "sample": txt[:60]}
+
+
+if __name__ == "__main__":
+    print(json.dumps(status(), ensure_ascii=False, indent=2))
+    print(health())
