@@ -121,8 +121,17 @@ def model_path(model_id: str | None = None) -> str:
 
 
 def has_model(model_id: str | None = None) -> bool:
+    """이미 받아둔 모델이면 True (다시 내려받지 않는다)."""
     p = model_path(model_id)
-    return os.path.exists(p) and os.path.getsize(p) > 1_000_000
+    if not (os.path.exists(p) and os.path.getsize(p) > 1_000_000):
+        return False
+    ok = p + ".ok"
+    if os.path.exists(ok):
+        try:
+            return int(open(ok, encoding="utf-8").read().strip() or 0) == os.path.getsize(p)
+        except Exception:
+            return True
+    return True
 
 
 def runtime_binary() -> str | None:
@@ -145,24 +154,43 @@ def runtime_supported() -> bool:
 def _download(url: str, dest: str, label: str, lo: float = 0.0, hi: float = 1.0) -> None:
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     tmp = dest + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": "pixel-agent-office/2.0"})
-    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
-        total = int(r.headers.get("Content-Length") or 0)
-        got = 0
-        while True:
+    already = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+    headers = {"User-Agent": "pixel-agent-office/2.0"}
+    if already:
+        headers["Range"] = f"bytes={already}-"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        code = getattr(r, "status", 200)
+        if code != 206:
+            already = 0                      # 이어받기 미지원 → 처음부터
+        cr = r.headers.get("Content-Range") or ""
+        if code == 206 and "/" in cr:
+            total = int(cr.split("/")[-1])
+        else:
+            total = int(r.headers.get("Content-Length") or 0)
+        with open(tmp, "ab" if already else "wb") as f:
+          got = already
+          while True:
             chunk = r.read(262144)
             if not chunk:
                 break
             f.write(chunk)
             got += len(chunk)
             if total:
-                frac = got / total
+                frac = min(1.0, got / total)
                 _set(progress=lo + (hi - lo) * frac,
                      message=f"{label} 내려받는 중 {got // 1048576}/{total // 1048576}MB")
             else:
                 _set(progress=lo + (hi - lo) * 0.5,
                      message=f"{label} 내려받는 중 {got // 1048576}MB")
+          if total and got != total:
+            raise RuntimeError(f"내려받기가 중간에 끊겼습니다 ({got}/{total} bytes)")
     os.replace(tmp, dest)
+    try:
+        with open(dest + ".ok", "w", encoding="utf-8") as m:
+            m.write(str(os.path.getsize(dest)))
+    except Exception:
+        pass
 
 
 def _safe_extract(archive: str, kind: str, dest: str) -> None:

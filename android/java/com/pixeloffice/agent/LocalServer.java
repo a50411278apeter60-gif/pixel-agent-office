@@ -125,7 +125,7 @@ public class LocalServer {
             try {
                 File f = modelFile();
                 if (f.exists()) f.delete();
-                File part = new File(modelDir(), MODEL_FILE + ".part");
+                File part = new File(modelDir(), f.getName() + ".part");
                 if (part.exists()) part.delete();
                 state = "idle"; done = 0; total = 0; message = "";
                 sendText(out, 200, "{\"ok\":true}");
@@ -155,29 +155,68 @@ public class LocalServer {
         File old = new File(ctx.getFilesDir(), "models");
         if (!d.exists() && old.exists()) { try { old.renameTo(d); } catch (Exception ignored) {} }
         if (!d.exists()) d.mkdirs();
+        migrateLegacy();
         return d;
     }
 
-    public File modelFile() { return new File(modelDir(), MODEL_FILE); }
-
-    private File modelIdFile() { return new File(modelDir(), "model.id"); }
-
-    private String savedModelId() {
-        try {
-            File f = modelIdFile();
-            if (!f.exists()) return "";
-            byte[] b = new byte[(int) f.length()];
-            FileInputStream in = new FileInputStream(f);
-            in.read(b); in.close();
-            return new String(b, "UTF-8").trim();
-        } catch (Exception e) { return ""; }
+    /** 모델마다 파일을 따로 보관한다 → 모델을 바꿨다 돌아와도 다시 받지 않는다. */
+    private File modelFileFor(String id) {
+        String safe = String.valueOf(id == null ? "model" : id).replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safe.isEmpty() || safe.equals("model")) safe = "model";
+        return new File(modelDir(), safe + ".gguf");
     }
 
-    private void writeModelId(String id) {
+    /** 지금 쓰는 모델 파일 (없으면 현재 이름 기준) */
+    public File modelFile() {
+        String id = currentName != null && currentName.length() > 0 ? currentName : readLastId();
+        return modelFileFor(id);
+    }
+
+    private File lastIdFile() { return new File(modelDir(), "current.id"); }
+
+    private String readLastId() {
+        for (File f : new File[] { lastIdFile(), new File(modelDir(), "model.id") }) {
+            try {
+                if (!f.exists()) continue;
+                byte[] b = new byte[(int) f.length()];
+                FileInputStream in = new FileInputStream(f);
+                in.read(b); in.close();
+                String id = new String(b, "UTF-8").trim();
+                if (id.length() > 0) return id;
+            } catch (Exception ignored) { }
+        }
+        return "";
+    }
+
+    private void writeLastId(String id) {
         try {
-            FileOutputStream out = new FileOutputStream(modelIdFile());
+            FileOutputStream out = new FileOutputStream(lastIdFile());
             out.write(String.valueOf(id).getBytes("UTF-8"));
             out.close();
+        } catch (Exception ignored) { }
+    }
+
+    /** 예전 단일 파일(model.gguf)을 모델별 파일로 옮긴다 (이미 받은 모델 재사용) */
+    private void migrateLegacy() {
+        try {
+            File legacy = new File(modelDir(), MODEL_FILE);
+            if (!legacy.exists() || legacy.length() < 1024 * 1024) return;
+            String id = readLastId();
+            File target = modelFileFor(id.isEmpty() ? "qwen3-0.6b" : id);
+            if (!target.exists()) {
+                if (!legacy.renameTo(target)) {
+                    /* 이름 변경 실패 시 복사 */
+                    FileInputStream in = new FileInputStream(legacy);
+                    FileOutputStream out = new FileOutputStream(target);
+                    byte[] buf = new byte[1 << 16];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    in.close(); out.close();
+                    legacy.delete();
+                }
+            } else {
+                legacy.delete();
+            }
         } catch (Exception ignored) { }
     }
 
@@ -199,20 +238,18 @@ public class LocalServer {
 
     private synchronized void startDownload(final String name, final String url) {
         if ("downloading".equals(state)) return;
-        /* 모델을 바꿨으면 기존 파일을 버리고 새로 받는다 */
-        if (modelFile().exists() && modelFile().length() > 1024 * 1024) {
-            String saved = savedModelId();
-            if (saved.isEmpty() || saved.equals(String.valueOf(name))) {
-                if (saved.isEmpty()) writeModelId(String.valueOf(name));
-                state = "ready";
-                return;
-            }
-            try { modelFile().delete(); } catch (Exception ignored) { }
+        final String id = String.valueOf(name);
+        currentName = id;
+        /* 이미 받아둔 모델이면 즉시 ready (다시 내려받지 않는다) */
+        File f = modelFileFor(id);
+        if (f.exists() && f.length() > 1024 * 1024) {
+            writeLastId(id);
+            state = "ready"; done = f.length(); total = f.length(); message = "";
+            return;
         }
         state = "downloading";
         message = "";
         done = 0; total = 0;
-        currentName = name;
         Thread t = new Thread(new Runnable() {
             @Override public void run() { download(name, url); }
         }, "pao-model");
@@ -221,7 +258,7 @@ public class LocalServer {
     }
 
     private void download(String name, String url) {
-        File tmp = new File(modelDir(), MODEL_FILE + ".part");
+        File tmp = new File(modelDir(), modelFileFor(name).getName() + ".part");
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
@@ -229,11 +266,29 @@ public class LocalServer {
             conn.setConnectTimeout(20000);
             conn.setReadTimeout(60000);
             conn.setRequestProperty("User-Agent", "pixel-agent-office-android");
+            /* 끊긴 다운로드는 이어받는다 (처음부터 다시 받지 않음) */
+            long already = tmp.exists() ? tmp.length() : 0;
+            if (already > 0) conn.setRequestProperty("Range", "bytes=" + already + "-");
             int code = conn.getResponseCode();
-            if (code >= 400) throw new IOException("HTTP " + code);
-            total = conn.getContentLength();
+            if (code == 206) {
+                String cr = conn.getHeaderField("Content-Range");
+                long whole = -1;
+                try {
+                    if (cr != null && cr.contains("/")) whole = Long.parseLong(cr.substring(cr.indexOf('/') + 1).trim());
+                } catch (Exception ignored) { }
+                total = whole;
+                done = already;
+            } else if (code == 200) {
+                already = 0;                  /* 서버가 이어받기를 지원하지 않음 */
+                done = 0;
+                total = conn.getContentLength();
+            } else if (code >= 400) {
+                throw new IOException("HTTP " + code);
+            } else {
+                total = conn.getContentLength();
+            }
             InputStream is = new BufferedInputStream(conn.getInputStream(), 1 << 16);
-            FileOutputStream fos = new FileOutputStream(tmp);
+            FileOutputStream fos = new FileOutputStream(tmp, already > 0);
             byte[] buf = new byte[1 << 16];
             long last = 0;
             int n;
@@ -251,10 +306,10 @@ public class LocalServer {
                 throw new IOException("다운로드가 중간에 끊겼습니다 (" + done + "/" + total + " bytes)");
             }
             if (tmp.length() < 1024 * 1024) throw new IOException("모델 파일이 너무 작습니다: " + tmp.length());
-            File dst = modelFile();
+            File dst = modelFileFor(name);
             if (dst.exists()) dst.delete();
             if (!tmp.renameTo(dst)) throw new IOException("파일 저장 실패");
-            writeModelId(name);
+            writeLastId(name);
             state = "ready";
         } catch (Exception e) {
             state = "error";
