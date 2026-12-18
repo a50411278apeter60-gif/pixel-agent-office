@@ -382,3 +382,16 @@ pixel-agent-office/
 * 프롬프트 예산 + `n_ctx 4096` + 실패 시 짧은 프롬프트로 1회 자동 재시도
 * 모델 다운로드 크기 검증(잘린 파일을 ready 로 올리지 않음) + **모델 파일 다시 받기** 버튼
 * 오류는 `data/errors.json` 에 기록, 사람이 읽을 수 있는 문구로 표시
+
+## 2026-12-18 — ERR_CLEARTEXT_NOT_PERMITTED 수정
+
+**증상**: 안드로이드에서 `http://127.0.0.1:8734/index.html` 이 열리지 않음 (net::ERR_CLEARTEXT_NOT_PERMITTED)
+
+**원인**: targetSdk 33 부터 평문 HTTP 가 기본 차단됩니다. 앱이 내장 서버(127.0.0.1)로 화면을 띄우는데
+이 정책에 걸려 WebView 가 페이지를 못 열었습니다.
+
+**수정**
+* `AndroidManifest.xml`: `android:usesCleartextTraffic="true"` + `networkSecurityConfig` 추가
+* `res/xml/network_security_config.xml`: 127.0.0.1 / localhost / 10.0.2.2 만 평문 허용 (나머지는 HTTPS 유지)
+* WebView 로드 실패 시: 새 포트로 1회 재시도 → 그래도 실패하면 내장 자산(file://)으로 폴백 + 안내 토스트
+* "http 주소로 열어주세요" 안내 문구 제거 (그 주소는 **앱 내부 서버**라 브라우저에서는 열리지 않습니다)

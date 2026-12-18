@@ -1522,7 +1522,7 @@ async function embStart(){
           document.head.appendChild(sc);
         });
       }catch(e){
-        throw new Error('런타임 파일(vendor/wllama.js)이 없습니다. 앱을 다시 설치하거나 http 주소로 열어주세요.');
+        throw new Error('런타임 파일(vendor/wllama.js)이 없습니다. 앱을 다시 설치해 주세요.');
       }
     }
     const wasmUrl=await wasmURL();

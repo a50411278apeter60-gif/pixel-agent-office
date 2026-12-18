@@ -10,6 +10,8 @@ import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
@@ -117,7 +119,30 @@ public class MainActivity extends Activity {
         s.setTextZoom(100);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
 
-        web.setWebViewClient(new WebViewClient());
+        web.setWebViewClient(new WebViewClient() {
+            private int retries = 0;
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                if (req == null || !req.isForMainFrame()) return;
+                int code = (Build.VERSION.SDK_INT >= 23 && err != null) ? err.getErrorCode() : -1;
+                /* 로컬 서버가 죽었거나 포트가 막히면 새 포트로 한 번 더 시도 */
+                if (retries < 2) {
+                    retries++;
+                    try {
+                        if (server != null) { server.stop(); server = null; }
+                        server = new LocalServer(getApplicationContext());
+                        int port = server.start();
+                        view.loadUrl("http://127.0.0.1:" + port + "/index.html");
+                        return;
+                    } catch (Exception ignored) { }
+                }
+                /* 마지막 수단: 내장 자산으로 화면만이라도 띄운다 */
+                view.loadUrl("file:///android_asset/index.html");
+                android.widget.Toast.makeText(MainActivity.this,
+                        "로컬 서버를 띄우지 못했습니다. 내장 모델은 꺼진 상태로 실행합니다.",
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+        });
         web.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
         termux = new TermuxBridge(getApplicationContext());
         /* prompt()/alert()/console 이 WebView 에서도 동작하도록 */
@@ -132,6 +157,8 @@ public class MainActivity extends Activity {
             url = "http://127.0.0.1:" + port + "/index.html";
         } catch (Exception e) {
             server = null;   /* 서버 실패 시 file:// 로 폴백 (모델은 비활성) */
+            android.widget.Toast.makeText(this, "로컬 서버 시작 실패: " + e.getMessage(),
+                    android.widget.Toast.LENGTH_LONG).show();
         }
         web.loadUrl(url);
     }
