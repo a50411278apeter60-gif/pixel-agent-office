@@ -65,7 +65,7 @@ MODELS = {
         208, "32K 문맥 · 초경량 · 가장 빠름",
     ),
 }
-DEFAULT_MODEL = "qwen3-1.7b"
+DEFAULT_MODEL = "qwen3-0.6b"
 
 # (system, machine) -> (파일명, 압축형식)
 RUNTIMES = {
@@ -92,6 +92,8 @@ _proc: subprocess.Popen | None = None
 _port: int | None = None
 _llm = None            # llama-cpp-python 인스턴스 (있으면)
 _ready = threading.Event()
+_last_use = time.time()
+_idle_thread: threading.Thread | None = None
 
 
 # ------------------------------------------------------------------ util --
@@ -284,6 +286,7 @@ def resolve_model(model_id: str | None = None) -> str:
 def _boot(model_id: str | None = None):
     global _proc, _port, _llm
     try:
+        touch()
         if model_id:
             _set(model=model_id)
         mid = STATE["model"]
@@ -298,7 +301,7 @@ def _boot(model_id: str | None = None):
             from llama_cpp import Llama  # type: ignore
 
             _set(state="starting", progress=1.0, message="모델 메모리에 올리는 중")
-            _llm = Llama(model_path=path, n_ctx=CTX_TOKENS, n_batch=512, n_threads=_threads(),
+            _llm = Llama(model_path=path, n_ctx=CTX_TOKENS, n_batch=256, n_threads=_threads(),
                          verbose=False)
             _warmup()
             _set(state="ready", progress=1.0, engine="llama-cpp-python",
@@ -319,8 +322,9 @@ def _boot(model_id: str | None = None):
         if platform.system() == "Linux":
             env["LD_LIBRARY_PATH"] = rdir + (":" + env.get("LD_LIBRARY_PATH", "")
                                              if env.get("LD_LIBRARY_PATH") else "")
-        cmd = [binary, "-m", path, "-c", str(CTX_TOKENS), "-b", "512", "-ub", "512",
+        cmd = [binary, "-m", path, "-c", str(CTX_TOKENS), "-b", "256", "-ub", "128",
                "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+               "-np", "1",
                "-t", str(_threads()),
                "--host", "127.0.0.1", "--port", str(port), "--no-webui"]
         os.makedirs(APP_DIR, exist_ok=True)
@@ -350,7 +354,18 @@ def _boot(model_id: str | None = None):
 
 def start(model_id: str | None = None, block: bool = False) -> None:
     """백그라운드에서 런타임+모델 준비 후 로컬 추론 서버를 띄운다."""
-    global _boot_thread
+    global _boot_thread, _idle_thread
+    touch()
+    if not model_id:
+        try:
+            import settings as _st
+            model_id = _st.load().get("model") or DEFAULT_MODEL
+        except Exception:
+            model_id = DEFAULT_MODEL
+    model_id = resolve_model(model_id)
+    if _idle_thread is None or not _idle_thread.is_alive():
+        _idle_thread = threading.Thread(target=_idle_watch, daemon=True, name="local-llm-idle")
+        _idle_thread.start()
     if is_ready():
         return
     if _boot_thread and _boot_thread.is_alive():
@@ -414,8 +429,8 @@ def _no_think(messages: list[dict]) -> list[dict]:
     return out
 
 
-CTX_TOKENS = 8192          # 32K 지원 모델을 8K 창으로 사용 (램 절약 + 충분한 문맥)
-PROMPT_CHARS = 6000        # 한국어 ≈ 2자/토큰 → 약 3000토큰
+CTX_TOKENS = 2048          # 32K 모델을 2K 창으로만 사용 (KV 캐시 = 램 대부분)
+PROMPT_CHARS = 2400        # 한국어 ≈ 2자/토큰 → 약 1200토큰 (출력 180토큰 여유)
 
 
 def fit_messages(messages: list[dict], budget: int = PROMPT_CHARS) -> list[dict]:
@@ -445,10 +460,35 @@ def fit_messages(messages: list[dict], budget: int = PROMPT_CHARS) -> list[dict]
     return [{"role": "system", "content": sys_text}] + out
 
 
+IDLE_UNLOAD_SEC = 300      # 5분 동안 대화가 없으면 모델을 메모리에서 내린다
+
+
+def touch() -> None:
+    """마지막 사용 시각 갱신 (자동 언로드 타이머용)."""
+    global _last_use
+    _last_use = time.time()
+
+
+def _idle_watch() -> None:
+    """유휴 상태가 길면 모델을 내려 램을 돌려준다. 다음 대화 때 2초 만에 다시 올라온다."""
+    while True:
+        time.sleep(20)
+        try:
+            if not is_ready():
+                continue
+            if time.time() - _last_use < IDLE_UNLOAD_SEC:
+                continue
+            _set(state="idle", progress=0.0, message="램 절약을 위해 모델을 내렸습니다 (다음 대화 때 자동 재시작)")
+            stop()
+        except Exception:
+            pass
+
+
 def chat(messages: list[dict], max_tokens: int = 120, temperature: float = 0.8,
          wait: float = 0.0) -> str | None:
     """내장 모델로 답변 생성. 준비 전이면 (필요 시 기다렸다가) None."""
     messages = fit_messages(messages)
+    touch()
     mid = (STATE.get("model") or DEFAULT_MODEL)
     if mid.startswith("qwen3"):
         messages = _no_think(messages)

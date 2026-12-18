@@ -1415,9 +1415,10 @@ async function nativeModel(id, M){
 
 /* 내장 모델 컨텍스트(기본값 1024)에 맞춰 프롬프트를 잘라 넣는다.
    길이를 넘기면 llama.cpp 가 abort 하면서 '(ABORT)' 오류가 난다. */
-const EMB_CTX = 4096;            /* 32K 모델을 4K 창으로: 램 절약하면서 문맥 2배 */
-const PROMPT_BUDGET = 4600;      /* 한국어 ≈ 2자/토큰 → 약 2300토큰 */
-const SYS_BUDGET = 640;
+const EMB_CTX = 2048;            /* KV 캐시가 램 대부분 → 2K 창으로 절약 */
+const PROMPT_BUDGET = 2400;      /* 한국어 ≈ 2자/토큰 → 약 1200토큰 (출력 180 여유) */
+const SYS_BUDGET = 520;
+const IDLE_UNLOAD_MS = 300000;   /* 5분 미사용 → 메모리에서 내림 */
 
 function fitMessages(msgs, budget){
   const sys = msgs.filter(m=>m.role==='system').map(m=>m.content).join(' ').replace(/\s+/g,' ').trim();
@@ -1537,7 +1538,7 @@ async function embStart(){
     await inst.loadModelFromUrl(srcUrl,{
       nThreads: Math.max(1, Math.min(4, (navigator.hardwareConcurrency||2) - 1)),
       n_ctx: EMB_CTX,
-      n_batch: 256,
+      n_batch: 128,
       flash_attn: true,              /* 속도↑ 램↓ */
       cache_type_k: 'q8_0',          /* KV 캐시 8비트 → 램 절반 */
       cache_type_v: 'q8_0',
@@ -1578,6 +1579,19 @@ document.addEventListener('click', e=>{
   if(e.target && e.target.id==='embReset'){ e.preventDefault(); embResetModel(); }
 }, true);
 
+/* 5분 동안 대화가 없으면 모델을 메모리에서 내려 램을 돌려준다 (다음 대화 때 자동 재시작) */
+let lastUse = Date.now();
+function touchAI(){ lastUse = Date.now(); }
+setInterval(()=>{
+  try{
+    if(EMB.ready && !EMB.busy && Date.now() - lastUse > IDLE_UNLOAD_MS){
+      embStop();
+      EMB.msg = '램 절약을 위해 모델을 내렸습니다 (대화하면 자동 재시작)';
+      embUI();
+    }
+  }catch(e){}
+}, 30000);
+
 function embStop(){
   try{ EMB.inst && EMB.inst.exit && EMB.inst.exit(); }catch(e){}
   EMB.inst=null; EMB.ready=false; EMB.busy=false; EMB.progress=0;
@@ -1585,6 +1599,7 @@ function embStop(){
   setBadge('offline');
 }
 async function embChat(msgs){
+  touchAI();
   if(!EMB.ready){
     let prepared=false; try{ prepared=localStorage.getItem('pao_emb_prepared')==='1'; }catch(e){}
     if(prepared && !EMB.busy){ await embStart(); }
