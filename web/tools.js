@@ -677,6 +677,62 @@ RUN.delegate_work = (a, x) => {
   return { ok: true, msg: `${tgt.name}(${tgt.role}) ← #${item.id} ${task} · ${kind} · ${item.priority}` };
 };
 
+
+/* 도구: dispatch_orders — 상사가 직원들에게 명령을 내린다 */
+function splitGoal(caller, goal) {
+  const text = String(goal || '').trim();
+  const parts = [];
+  const push = (name, title) => { if (name && title && !parts.some(p => p.to === name)) parts.push({ to: name, title: title.slice(0, 70) }); };
+  // 1) 직업별 키워드로 나누기
+  const rules = [
+    [/api|서버|db|데이터베이스|쿼리|백엔드|로그인|결제|인증/i, '백엔드 엔지니어'],
+    [/ui|화면|버튼|디자인|색|레이아웃|css|스타일/i, '프론트엔드 엔지니어'],
+    [/테스트|버그|검증|qa|오류|에러/i, 'QA 엔지니어'],
+    [/배포|서버 ?올리|도커|ci|릴리즈|운영/i, 'DevOps'],
+    [/데이터|분석|지표|통계|리포트/i, '데이터 분석가'],
+    [/안드로이드|모바일|앱|apk|ios/i, '모바일 개발자'],
+    [/문서|가이드|readme|설명서|정리/i, '테크니컬 라이터'],
+    [/보안|권한|취약|암호화/i, '보안 엔지니어'],
+    [/마케팅|홍보|광고|sns/i, '마케터'],
+    [/회의|일정|계획|우선순위/i, 'PM']
+  ];
+  const hits = rules.filter(([re]) => re.test(text)).map(([, role]) => role);
+  for (const role of hits.slice(0, 4)) {
+    const who = agents.find(x => x.role === role && x !== caller) ||
+                agents.find(x => x.role.indexOf(role.split(' ')[0]) >= 0 && x !== caller);
+    if (who) push(who.name, text);
+  }
+  // 2) 아무도 못 찾으면 가장 한가한 직원 2명에게
+  if (!parts.length) {
+    const idle = agents.filter(x => x !== caller).slice(0, 2);
+    idle.forEach((x, i) => push(x.name, idle.length > 1 ? `${text} (${i + 1}파트)` : text));
+  }
+  return parts;
+}
+
+RUN.dispatch_orders = (a, x) => {
+  let orders = Array.isArray(x.orders) ? x.orders.filter(o => o && (o.to || o.name)) : [];
+  if (!orders.length) orders = splitGoal(a, x.goal || x.task || '');
+  if (!orders.length) return { ok: false, msg: '지시할 직원을 찾지 못했어요.' };
+  const done = [];
+  for (const o of orders.slice(0, 6)) {
+    const tgt = findAgent(o.to || o.name, null);
+    if (!tgt || tgt === a) continue;
+    const title = String(o.title || o.task || x.goal || '업무').slice(0, 70);
+    const item = { id: WORLD.taskNo++, title, priority: o.priority || '높음', owner: tgt.name, done: false, by: a.name, kind: '지시' };
+    WORLD.tasks.push(item);
+    tgt.tasks = tgt.tasks || [];
+    tgt.tasks.push(item);
+    tgt.state = 'work'; tgt.pose = 'sit'; tgt.timer = 9; tgt.paused = false;
+    tgt.say(`상사 지시: ${title}`, 7);
+    done.push(`${tgt.name}(${tgt.role}) ← #${item.id} ${title}`);
+  }
+  if (!done.length) return { ok: false, msg: '지시 대상을 찾지 못했어요.' };
+  a.say(`지시 완료! ${done.length}명에게 맡겼어요.`, 7);
+  WORLD.notice = `${a.name} 지시 → ${done.length}명`; WORLD.noticeT = 5;
+  return { ok: true, msg: '상사 지시: ' + done.join(' / ') };
+};
+
 function planTools(text, limit = 3) {
   const src = String(text || '');
   if (!src) return [];
@@ -778,11 +834,12 @@ const TOOL_RULES = `너는 픽셀 오피스에서 일하는 AI 직원이고, 아
 function toolCatalog() {
   return TOOL_CATS.map(c => '[' + c + ']\n' + TOOL_META.filter(t => t.c === c).map(t => `- ${t.n}: ${t.d}`).join('\n')).join('\n');
 }
-function buildToolMessages(a, text, obs) {
+function buildToolMessages(a, text, obs, att) {
   const sys = `${TOOL_RULES}\n\n[사용 가능한 도구 ${TOOL_META.length}개]\n${toolCatalog()}\n\n너의 이름은 ${a.name}, 직책은 ${a.role}. 성격: ${a.persona}. 지금 상태: ${a.stateLabel()}.`;
   const msgs = [{ role: 'system', content: sys }];
   a.history.filter(m => m.role === 'user' || m.role === 'assistant').slice(-8).forEach(m => msgs.push({ role: m.role, content: m.content }));
   msgs.push({ role: 'user', content: text });
+  try{ if(typeof withAttachments==='function') withAttachments(msgs, att, (loadAI().provider||'embedded')); }catch(e){}
   if (obs) msgs.push({ role: 'user', content: `[방금 실행한 도구 결과]\n${obs}\n이 결과를 자연스럽게 1~3문장으로 전달해. 필요하면 도구를 더 써도 된다.` });
   return msgs;
 }
@@ -837,11 +894,16 @@ function composeReply(calls) {
   return parts.join(' ').slice(0, 260);
 }
 
-async function runToolsTurn(a, text) {
+async function runToolsTurn(a, text, att) {
   const plan = planTools(text);
   try {
-    const auto = autoDelegateArgs(a, text);       /* 코드 작업은 거의 항상 팀원에게 */
-    if (auto) plan.unshift(['delegate_work', auto]);
+    if (typeof isBoss === 'function' && isBoss(a) && !plan.some(p => p[0] === 'dispatch_orders')) {
+      /* 상사에게 말하면 항상 팀원 지시로 이어진다 */
+      plan.unshift(['dispatch_orders', { goal: text }]);
+    } else {
+      const auto = autoDelegateArgs(a, text);     /* 코드 작업은 거의 항상 팀원에게 */
+      if (auto) plan.unshift(['delegate_work', auto]);
+    }
   } catch (e) {}
   let calls = [];
   const seen = new Set();
@@ -853,7 +915,7 @@ async function runToolsTurn(a, text) {
   }
   let reply = '', src = '';
   try {
-    let msgs = buildToolMessages(a, text, obsText(calls));
+    let msgs = buildToolMessages(a, text, obsText(calls), att);
     for (let step = 0; step < 2; step++) {
       const r = await askAI(msgs, text);
       src = r.src || src;
@@ -868,7 +930,7 @@ async function runToolsTurn(a, text) {
           calls.push(c); extra.push(c);
         }
         if (extra.length) {
-          msgs = buildToolMessages(a, text, obsText(calls));
+          msgs = buildToolMessages(a, text, obsText(calls), att);
           continue;
         }
         reply = composeReply(calls); break;

@@ -298,6 +298,18 @@ class Agent:
 
 
 # --------------------------------------------------------- AI 대화 큐 ----
+def _with_attachments(text: str, att: list[dict]) -> str:
+    """텍스트 파일은 본문에 넣고, 이미지는 안내 문구로 알린다."""
+    parts = [text]
+    for f in att or []:
+        if f.get("kind") == "text":
+            parts.append(f"\n\n[첨부 파일: {f.get('name')}]\n{f.get('text', '')[:12000]}")
+        elif f.get("kind") == "image":
+            parts.append(f"\n\n[첨부 이미지: {f.get('name')} · 이미지 인식은 클라우드 모델"
+                         f"(OpenRouter/Gemini)에서만 가능합니다]")
+    return "".join(parts)
+
+
 class ChatWorker:
     """여러 직원이 **동시에** 생각할 수 있는 병렬 워커 풀.
 
@@ -314,12 +326,12 @@ class ChatWorker:
         for t in self.threads:
             t.start()
 
-    def ask(self, agent: Agent, text: str, world=None):
+    def ask(self, agent: Agent, text: str, world=None, attachments=None):
         agent.history.append(("user", text))
         agent.thinking = True
         with self._lock:
             self.busy.add(agent.name)
-        self.tasks.put((agent, text, world))
+        self.tasks.put((agent, text, world, attachments or []))
 
     def ask_many(self, pairs, world=None):
         """[(agent, text), ...] 를 한 번에 던진다 (전원 동시 처리)."""
@@ -328,9 +340,11 @@ class ChatWorker:
 
     def _run(self):
         while True:
-            agent, text, world = self.tasks.get()
+            agent, text, world, att = self.tasks.get()
             calls = []
             try:
+                if att:
+                    text = _with_attachments(text, att)
                 if world is not None:
                     turn = tool_agent.run_turn(
                         agent, text, world,

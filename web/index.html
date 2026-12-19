@@ -182,6 +182,10 @@
     color:var(--cream);font-size:12px;padding:7px 13px;border-radius:999px;z-index:60;opacity:0;
     transition:opacity .25s;pointer-events:none;}
   .toast.show{opacity:1;}
+#att .att{display:inline-flex;align-items:center;gap:6px;background:#232a38;border:1px solid #3a455c;
+  color:#c8d6e6;font-size:11px;padding:4px 8px;border-radius:8px;max-width:220px;overflow:hidden}
+#att .att b{cursor:pointer;color:#ff8a8a;font-weight:700}
+#att .att img{width:22px;height:22px;object-fit:cover;border-radius:4px}
 </style>
 </head>
 <body>
@@ -230,8 +234,12 @@
     <button class="x" id="cX">✕</button>
   </header>
   <div id="log"></div>
+  <div id="att" style="display:none;gap:6px;flex-wrap:wrap;padding:6px 10px 0"></div>
   <div id="bar">
-    <input id="inp" type="text" autocomplete="off" placeholder="여기에 입력..." maxlength="300" />
+    <button id="clip" title="파일 첨부 (이미지·텍스트)" style="padding:0 10px">📎</button>
+    <input id="fileIn" type="file" multiple hidden
+      accept="image/*,.txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.css,.yml,.yaml" />
+    <input id="inp" type="text" autocomplete="off" placeholder="여기에 입력... (파일은 📎)" maxlength="300" />
     <button id="send">전송</button>
   </div>
 </div>
@@ -383,8 +391,10 @@ const ROLES=[
   ['고객지원','사용자의 말을 끝까지 듣는다'],
   ['리서처','근거 자료를 찾아 인용한다'],
   ['영업','고객의 문제를 먼저 묻는다'],
-  ['사운드 디자이너','소리의 결로 분위기를 만든다']
+  ['사운드 디자이너','소리의 결로 분위기를 만든다'],
+  ['상사(팀장)','지시하고 조율하는 걸 좋아한다. 팀원에게 일을 나눠 맡긴다']
 ];
+const BOSS_ROLE = 18;
 const CHATTER=['커피 한 잔 하러 갈까요? ☕','빌드 초록불! ✅','이 티켓 누가 잡았죠?','회의 3시에 시작해요.',
   '모니터가 또 멈췄어요...','오늘 배포는 제가 할게요.','점심 뭐 먹을까요?','슬랙 알림이 폭발 중이에요 😅',
   'PR 리뷰 부탁드려요!','커피가 3잔째예요.'];
@@ -396,7 +406,8 @@ const DEFAULT_LOOKS=[
   {name:'지호',role:2,skin:2,hair:4,shirt:2,acc:2,hair_style:4,outfit:1},
   {name:'하늘',role:3,skin:3,hair:5,shirt:3,acc:0,hair_style:1,outfit:3},
   {name:'도윤',role:4,skin:0,hair:2,shirt:4,acc:5,hair_style:5,outfit:0},
-  {name:'유나',role:5,skin:1,hair:3,shirt:5,acc:3,hair_style:3,outfit:2}
+  {name:'유나',role:5,skin:1,hair:3,shirt:5,acc:3,hair_style:3,outfit:2},
+  {name:'정우',role:18,skin:2,hair:0,shirt:7,acc:1,hair_style:0,outfit:3}
 ];
 
 /* ----------------------------- 저장 -----------------------------
@@ -450,7 +461,7 @@ try { SAVED_STATE = storeGet('state'); } catch(e) { SAVED_STATE = null; }
 
 function loadLooks(){
   const saved = storeGet('looks') || {};
-  return DEFAULT_LOOKS.slice(0,6).map((d,i)=>({...d, ...(saved[i]||{})}));
+  return DEFAULT_LOOKS.map((d,i)=>({...d, ...(saved[i]||{})}));
 }
 function saveLooks(){ storeSet('looks', agents.map(a=>a.look)); }
 
@@ -515,6 +526,16 @@ function loadOfficeState(){
 }
 
 /* 저장된 직원 명단 복원 (추가한 직원까지) */
+function ensureBoss(){
+  try{
+    if(agents.some(a=>isBoss(a))) return 0;
+    const lk={...DEFAULT_LOOKS[DEFAULT_LOOKS.length-1], name:'정우', role:BOSS_ROLE};
+    const a=new Agent(agents.length, lk, (typeof desks!=='undefined'&&desks.length)?desks[agents.length%desks.length]:null);
+    agents.push(a);
+    return 1;
+  }catch(e){ return 0; }
+}
+
 function restoreAgents(){
   const d = storeGet('agents'); if(!d || !Array.isArray(d.agents) || !d.agents.length) return 0;
   const rows = d.agents;
@@ -537,6 +558,7 @@ function restoreAgents(){
       if(r.direction) a.direction = r.direction;
     }catch(e){}
   });
+  ensureBoss();
   return agents.length;
 }
 
@@ -1190,7 +1212,7 @@ function drawWorld(t){
 
 /* ----------------------------- 상태 ----------------------------- */
 const looks=loadLooks();
-const agents=desks.slice(0,5).map((d,i)=>new Agent(i,looks[i],d));
+const agents=looks.map((lk,i)=>new Agent(i,lk,desks[i]||null));
 let selected=0, chatOpen=false, t=0, chatterT=8, last=performance.now();
 /* 저장된 대화/업무 되살리기 (앱을 나갔다 와도 유지) */
 try{ loadChats(); restoreAgents(); }catch(e){}
@@ -1315,7 +1337,25 @@ function renderLog(){
   log.innerHTML='';
   if(!a.history.length) addMsg('sys',`${a.name}에게 말을 걸어보세요. 무료 AI가 답합니다.`);
   a.history.forEach(m=>{
-    if(m.role==='tool') addMsg('tool','▸ '+m.content);
+    if(m.att && m.att.length){
+      const box=document.createElement('div');
+      box.className='msg '+(m.role==='user'?'me':'them');
+      m.att.forEach(f=>{
+        if(f.kind==='image'){
+          const im=document.createElement('img');
+          im.src=f.dataUrl; im.alt=f.name;
+          im.style.cssText='max-width:180px;border-radius:8px;display:block;margin-bottom:4px';
+          box.appendChild(im);
+        }else{
+          const d=document.createElement('div');
+          d.style.cssText='font-size:11px;color:#9fb0c6;margin-bottom:4px';
+          d.textContent='📄 '+f.name;
+          box.appendChild(d);
+        }
+      });
+      if(m.content) box.appendChild(document.createTextNode(m.content));
+      log.appendChild(box);
+    } else if(m.role==='tool') addMsg('tool','▸ '+m.content);
     else addMsg(m.role==='user'?'me':'them',m.content);
   });
   if(a.thinking){
@@ -1339,11 +1379,22 @@ const SYSTEM=`너는 픽셀 아트 오피스 게임 'Pixel Agent Office'에 사�
 - 사무실, 커피, 회의, 모니터 같은 사무실 소재를 자연스럽게 섞는다.
 - 코드블록/목록/마크다운 문법 없이 그냥 대화체로.`;
 
-function buildMessages(a){
-  const msgs=[{role:'system',content:`${SYSTEM}
+function isBoss(a){ return a && (a.look && a.look.role===BOSS_ROLE || /상사|팀장|매니저/.test(a.role||'')); }
+const BOSS_SYSTEM=`너는 픽셀 오피스의 상사(팀장)다.
+- 사용자의 지시를 받으면 먼저 dispatch_orders 도구로 직원들에게 일을 나눠 지시한다.
+- 각 직원의 직업에 맞게 나눈다: 백엔드→백엔드 엔지니어, UI→프론트엔드 엔지니어, 테스트→QA, 배포→DevOps,
+  데이터→데이터 분석가, 모바일→모바일 개발자, 문서→테크니컬 라이터, 디자인→디자이너, 보안→보안 엔지니어.
+- 지시한 뒤에는 "누구에게 무엇을 맡겼는지" 2~3문장으로 보고한다. 친근한 존댓말.`;
+
+function buildMessages(a,att){
+  const head = isBoss(a) ? `${SYSTEM}\n${BOSS_SYSTEM}` : SYSTEM;
+  const msgs=[{role:'system',content:`${head}
 너의 이름은 ${a.name}, 직책은 ${a.role}이다. 성격: ${a.persona}. 지금 상태: ${a.stateLabel()}.`}];
   a.history.slice(-8).forEach(m=>msgs.push({role:m.role==='user'?'user':'assistant',content:m.content}));
-  return msgs;
+  try{
+    const cfg=loadAI();
+    return withAttachments(msgs, att, cfg.provider||'embedded');
+  }catch(e){ return msgs; }
 }
 const OFFLINE=['확인했어요!','그거 제가 처리할게요.','지금 오프라인 모드라 짧게 답할게요.','좋은 질문이에요. 하나씩 해봐요.'];
 function offlineReply(txt){
@@ -1354,14 +1405,36 @@ function offlineReply(txt){
 async function postJSON(url,body,headers){
   const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',...(headers||{})},
     body:JSON.stringify(body)});
-  if(!r.ok) throw new Error('HTTP '+r.status);
+  if(!r.ok){
+    let t='';
+    try{ t=(await r.text()).slice(0,300); }catch(e){}
+    throw new Error('HTTP '+r.status+(t?' · '+t:''));
+  }
   return r.json();
+}
+function contentOf(d){
+  try{
+    const m=d.choices[0].message;
+    let c=m.content;
+    if(Array.isArray(c)) c=c.map(x=>x&&x.text?x.text:'').join('');
+    c=(c||'').trim();
+    return c||null;
+  }catch(e){ return null; }
 }
 async function openaiChat(base,model,msgs,key,extra){
   const h=key?{Authorization:'Bearer '+key}:{};
-  const d=await postJSON(base.replace(/\/$/,'')+'/v1/chat/completions',
-    {model,messages:msgs,temperature:.85,max_tokens:260,stream:false},{...h,...(extra||{})});
-  return (d?.choices?.[0]?.message?.content||'').trim();
+  const url=base.replace(/\/$/,'')+'/v1/chat/completions';
+  const send=async m=>contentOf(await postJSON(url,
+    {model:m,messages:msgs,temperature:.85,max_tokens:320,stream:false},{...h,...(extra||{})}));
+  try{
+    return await send(model);
+  }catch(e){
+    /* OpenRouter 무료 모델이 바뀌면 404/400 → 자동 라우터로 재시도 */
+    if(url.includes('openrouter') && model!=='openrouter/auto'){
+      try{ return await send('openrouter/auto'); }catch(e2){ throw e; }
+    }
+    throw e;
+  }
 }
 let ollamaModels=[];
 async function detectOllama(base){
@@ -1686,6 +1759,7 @@ async function askAI(msgs,userText){
 
   let order=['ollama','lmstudio','llamacpp','groq','gemini','openrouter'];
   if(prov!=='embedded'&&prov!=='auto') order=prov==='offline'?[]:[prov];
+  const errs=[];
 
   for(const p of order){
     try{
@@ -1723,30 +1797,106 @@ async function askAI(msgs,userText){
         if(txt) return {text:txt,src:'gemini · '+model};
       } else if(p==='openrouter'){
         if(!cfg.key) continue;
-        const model=cfg.model||'meta-llama/llama-3.3-70b-instruct:free';
+        const model=cfg.model||'openrouter/auto';
         const txt=await openaiChat('https://openrouter.ai/api',model,msgs,cfg.key,
           {'HTTP-Referer':'https://base44.com','X-Title':'Pixel Agent Office'});
         if(txt) return {text:txt,src:'openrouter'};
       }
-    }catch(e){}
+    }catch(e){ errs.push(p+': '+((e&&e.message)?e.message:e)); }
+  }
+  /* 직접 고른 백엔드가 실패하면 오프라인으로 조용히 바꾸지 않고 원인을 보여준다 */
+  if(prov!=='embedded'&&prov!=='auto'&&prov!=='offline'&&errs.length){
+    return {text:`${prov} 연결은 됐지만 답을 받지 못했어요. 원인: ${errs.join(' / ')}`,src:'error'};
   }
   return {text:offlineReply(userText),src:'offline'};
+}
+
+/* ---------------------------- 파일 첨부 ---------------------------- */
+let ATT=[];                                  /* {kind:'image'|'text', name, dataUrl?, text?} */
+const ATT_MAX_IMG = 3, ATT_MAX_TEXT = 12000;
+
+function attChips(){
+  const box=$('att'); if(!box) return;
+  box.innerHTML='';
+  ATT.forEach((f,i)=>{
+    const c=document.createElement('span');
+    c.className='att';
+    c.innerHTML=(f.kind==='image'?'🖼 ':'📄 ')+f.name+' <b>✕</b>';
+    c.querySelector('b').onclick=()=>{ ATT.splice(i,1); attChips(); };
+    box.appendChild(c);
+  });
+  box.style.display=ATT.length?'flex':'none';
+}
+
+function shrinkImage(file){
+  return new Promise((res)=>{
+    const img=new Image();
+    const fr=new FileReader();
+    fr.onload=()=>{ img.src=fr.result; };
+    fr.onerror=()=>res(null);
+    img.onload=()=>{
+      const max=1024, sc=Math.min(1, max/Math.max(img.width,img.height));
+      const cv=document.createElement('canvas');
+      cv.width=Math.round(img.width*sc); cv.height=Math.round(img.height*sc);
+      cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+      res(cv.toDataURL('image/jpeg',0.82));
+    };
+    img.onerror=()=>res(null);
+    fr.readAsDataURL(file);
+  });
+}
+
+async function addFiles(list){
+  for(const f of Array.from(list||[])){
+    try{
+      if(f.type.startsWith('image/')){
+        if(ATT.filter(a=>a.kind==='image').length>=ATT_MAX_IMG){ toast('이미지는 최대 '+ATT_MAX_IMG+'장'); continue; }
+        const d=await shrinkImage(f);
+        if(d) ATT.push({kind:'image',name:f.name,dataUrl:d});
+      }else{
+        const txt=await f.text();
+        ATT.push({kind:'text',name:f.name,text:String(txt).slice(0,ATT_MAX_TEXT)});
+      }
+    }catch(e){ toast('첨부 실패: '+f.name); }
+  }
+  attChips();
+}
+
+/* 이미지/텍스트 첨부를 AI 메시지 형식으로 바꾼다 */
+function withAttachments(msgs, att, provider){
+  if(!att || !att.length) return msgs;
+  const imgs=att.filter(a=>a.kind==='image'), texts=att.filter(a=>a.kind==='text');
+  let extra='';
+  texts.forEach(t=>{ extra+=`\n\n[첨부 파일: ${t.name}]\n${t.text}`; });
+  const last=msgs[msgs.length-1];
+  if(!last) return msgs;
+  const vision=['openrouter','gemini','groq','auto'].includes(provider);
+  if(imgs.length && vision){
+    const parts=[{type:'text',text:String(last.content||'')+extra}];
+    imgs.forEach(im=>parts.push({type:'image_url',image_url:{url:im.dataUrl}}));
+    msgs[msgs.length-1]={role:last.role,content:parts};
+  }else if(extra){
+    msgs[msgs.length-1]={role:last.role,content:String(last.content||'')+extra};
+  }
+  return msgs;
 }
 
 async function send(){
   const a=agents[selected];
   const txt=$('inp').value.trim();
-  if(!txt||a.thinking) return;
+  if((!txt&&!ATT.length)||a.thinking) return;
   $('inp').value=''; $('send').disabled=true;
-  a.history.push({role:'user',content:txt});
+  const att=ATT.slice(); ATT=[]; attChips();
+  const label=txt||(att.length?`(첨부 ${att.length}개)`:'');
+  a.history.push({role:'user',content:label,att});
   a.thinking=true; renderLog();
   let text='', src='offline';
   try{
-    const turn=await runToolsTurn(a,txt);
+    const turn=await runToolsTurn(a,label,att);
     text=turn.reply; src=turn.src;
     (turn.calls||[]).forEach(c=>a.history.push({role:'tool',content:`${c.tool} → ${c.ok?'성공':'실패'}: ${c.msg}`}));
   }catch(e){
-    const r=await askAI(buildMessages(a),txt);
+    const r=await askAI(buildMessages(a,att),label);
     text=r.text; src=r.src;
   }
   a.thinking=false; $('send').disabled=false;
@@ -1757,6 +1907,8 @@ async function send(){
   if(chatOpen&&agents[selected]===a) renderLog(); else a.unread=true;
 }
 $('send').onclick=send;
+$('clip').onclick=()=>$('fileIn').click();
+$('fileIn').onchange=e=>{ addFiles(e.target.files); e.target.value=''; };
 $('inp').addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); send(); } });
 
 /* --------------------------- 캐릭터 꾸미기 --------------------------- */
@@ -1824,7 +1976,7 @@ function openCustom(i){
 }
 $('cName').addEventListener('input',e=>{ agents[selected].name=e.target.value; saveLooks(); refreshCustom(); });
 $('cRole').addEventListener('change',e=>{ agents[selected].look.role=+e.target.value; saveLooks(); refreshCustom(); });
-$('cReset').onclick=()=>{ agents[selected].look={...DEFAULT_LOOKS[selected%6]}; saveLooks(); refreshCustom(); };
+$('cReset').onclick=()=>{ agents[selected].look={...DEFAULT_LOOKS[selected%DEFAULT_LOOKS.length]}; saveLooks(); refreshCustom(); };
 $('cDone').onclick=()=>$('mCustom').classList.remove('show');
 $('cClose').onclick=()=>$('mCustom').classList.remove('show');
 $('btnCustom').onclick=()=>openCustom(selected);
@@ -1972,7 +2124,9 @@ else if(location.hash==='#tools') setTimeout(()=>{ if(typeof openTools==='functi
 </script>
 <script id="tools-meta">/* 자동 생성: gen_web_tools.py (tools.py 와 항상 동일) */
 const TOOL_CATS=["이동", "대화", "업무", "회의", "개발", "휴식", "정보"];
-const TOOL_META=[{"n": "move_to_desk","c": "이동","d": "자기 책상으로 걸어가서 코딩 상태가 된다","p": [],"tr": ["(책상|자리|데스크)(으로|로|에)?\\s*(가|돌아|복귀|앉)","go to (my )?desk"],"u": "내 자리로 돌아가","m": false},{"n": "move_to_coffee","c": "이동","d": "커피 머신 앞으로 이동한다","p": [],"tr": ["커피\\s*(머신|포트|타러|마시러)","coffee (machine|run)"],"u": "커피 타러 가","m": false},{"n": "move_to_meeting","c": "이동","d": "회의실 테이블로 이동한다","p": [],"tr": ["회의실(로|에)?\\s*(가|이동|들어)","go to (the )?meeting"],"u": "회의실로 가","m": false},{"n": "move_to_agent","c": "이동","d": "다른 직원 옆으로 걸어간다","p": [["agent","str","찾아갈 직원 이름",true,null,[]]],"tr": ["([\\w가-힣]+)\\s*(에게|한테|옆으로|쪽으로)\\s*(가|가서|이동)"],"u": "서연이 옆으로 가","m": false},{"n": "wander","c": "이동","d": "아무 데나 어슬렁어슬렁 걷는다","p": [],"tr": ["(산책|어슬렁|돌아다|배회|걷)","wander|stroll"],"u": "좀 돌아다녀봐","m": false},{"n": "go_to_xy","c": "이동","d": "지정한 타일 좌표로 이동한다 (x:1~22, y:2~13)","p": [["x","int","가로 타일",true,null,[]],["y","int","세로 타일",true,null,[]]],"tr": ["좌표\\s*(\\d+)\\s*[, ]\\s*(\\d+)"],"u": "좌표 12 8 로 가","m": false},{"n": "say","c": "대화","d": "말풍선으로 한마디 한다","p": [["text","str","할 말",true,null,[]]],"tr": ["(말해|외쳐|소리쳐|한마디)","\\bsay\\b"],"u": "'배포 시작합니다' 라고 말해","m": false},{"n": "whisper","c": "대화","d": "특정 직원에게만 조용히 말한다","p": [["agent","str","대상 직원",true,null,[]],["text","str","속삭일 말",true,null,[]]],"tr": ["([\\w가-힣]+)\\s*(에게|한테)\\s*(귓속말|속삭|살짝)"],"u": "지호에게 귓속말로 '테스트 깨졌어'","m": false},{"n": "broadcast","c": "대화","d": "사무실 전원에게 공지한다","p": [["text","str","공지 내용",true,null,[]]],"tr": ["(?:전원|모두|다들|전체).{0,24}(?:공지|알려|말해|방송|외쳐)","\\bbroadcast\\b"],"u": "전원에게 '잠깐 회의합시다' 공지해","m": false},{"n": "ask_colleague","c": "대화","d": "동료에게 질문하고 AI 답변을 받아온다","p": [["agent","str","물어볼 동료",true,null,[]],["question","str","질문",true,null,[]]],"tr": ["([\\w가-힣]+)\\s*(에게|한테)\\s*(물어|질문|물어봐)","(물어봐|질문해)\\s*([\\w가-힣]+)?"],"u": "도윤에게 '빌드 왜 깨졌어?' 물어봐","m": false},{"n": "set_mood","c": "대화","d": "기분/컨디션을 바꾼다","p": [["mood","enum","기분",true,"평온",["평온","집중","신남","피곤","짜증","뿌듯"]]],"tr": ["(기분|컨디션|무드)\\s*(을|를|:)?\\s*(평온|집중|신남|피곤|짜증|뿌듯)"],"u": "기분을 신남으로 바꿔","m": false},{"n": "compliment","c": "대화","d": "동료를 칭찬해서 사기를 올린다","p": [["agent","str","칭찬할 동료",true,null,[]],["text","str","칭찬 내용",false,null,[]]],"tr": ["(칭찬|고마워|멋지|잘했)"],"u": "서연이 칭찬해줘","m": false},{"n": "create_task","c": "업무","d": "업무 보드에 새 할 일을 추가한다","p": [["title","str","할 일 제목",true,null,[]],["priority","enum","우선순위",false,"보통",["낮음","보통","높음","긴급"]]],"tr": ["(할 일|태스크|업무|todo)\\s*(추가|만들|등록|생성)","(추가|등록)해"],"u": "'API 문서 정리' 할 일 추가해","m": false},{"n": "list_tasks","c": "업무","d": "업무 보드의 할 일 목록을 본다","p": [["only_open","bool","안 끝난 것만",false,true,[]]],"tr": ["(?:할 ?일|태스크|업무)\\s*(?:목록|리스트|뭐|보여|알려|있)","^\\s*(?:할 ?일|태스크)\\??\\s*$","list tasks"],"u": "할 일 목록 보여줘","m": false},{"n": "complete_task","c": "업무","d": "할 일을 완료 처리한다","p": [["task","str","할 일 번호 또는 제목",true,null,[]]],"tr": ["(할 일|태스크|업무)\\s*(\\d+|[\\w가-힣]+)?\\s*(완료|끝냈|다 했|done)"],"u": "2번 할 일 완료","m": false},{"n": "assign_task","c": "업무","d": "할 일을 다른 직원에게 배정한다","p": [["task","str","할 일",true,null,[]],["agent","str","담당자",true,null,[]]],"tr": ["(?:할 ?일|태스크|업무)\\s*(\\d+)?.*?([\\w가-힣]{1,8})(?:에게|한테).*(?:맡|배정|할당|assign)","(?:맡겨|배정해|할당해)\\s*$"],"u": "1번 할 일을 하늘에게 맡겨","m": false},{"n": "set_priority","c": "업무","d": "할 일의 우선순위를 바꾼다","p": [["task","str","할 일",true,null,[]],["priority","enum","우선순위",true,"높음",["낮음","보통","높음","긴급"]]],"tr": ["(우선순위|중요도)\\s*(을|를)?\\s*(낮음|보통|높음|긴급)"],"u": "이 할 일 우선순위 긴급으로","m": false},{"n": "delete_task","c": "업무","d": "할 일을 보드에서 지운다","p": [["task","str","할 일",true,null,[]]],"tr": ["(할 일|태스크)\\s*(\\d+|[\\w가-힣]+)?\\s*(삭제|지워|없애)"],"u": "3번 할 일 지워","m": false},{"n": "start_focus","c": "업무","d": "집중 모드(뽀모도로)를 시작한다","p": [["minutes","int","집중 시간(분)",false,25,[]]],"tr": ["(\\d+)\\s*분\\s*(?:동안\\s*)?집중","집중\\s*(?:모드)?\\s*(?:시작|시작해|해|들어가|on)","뽀모도로\\s*(?:시작|켜|on)?","\\bfocus\\b"],"u": "25분 집중 시작","m": false},{"n": "stop_focus","c": "업무","d": "집중 모드를 끝낸다","p": [],"tr": ["집중\\s*(끝|종료|그만|해제)","stop focus"],"u": "집중 끝내","m": false},{"n": "log_work","c": "업무","d": "작업 시간을 기록한다","p": [["minutes","int","걸린 시간(분)",true,null,[]],["what","str","무슨 일이었는지",false,null,[]]],"tr": ["(?:작업|업무)\\s*기록","(\\d+)\\s*분\\s*(?:동안\\s*)?(?:작업|일)?\\s*(?:기록|로그|했)"],"u": "30분 로그인 작업 기록해","m": false},{"n": "write_note","c": "업무","d": "메모를 남긴다","p": [["text","str","메모 내용",true,null,[]]],"tr": ["(?:메모|노트)\\s*(?:로|을|를|:)?\\s*.{0,30}(?:해|남겨|써|쓰고|추가|저장)","\\bwrite (a )?note\\b"],"u": "'내일 배포 준비' 메모해","m": false},{"n": "read_notes","c": "업무","d": "최근 메모를 읽는다","p": [],"tr": ["(?:메모|노트)\\s*(?:읽|보여|뭐|목록)","(?:읽어봐|읽어줘)\\s*$","\\bread notes\\b"],"u": "메모 보여줘","m": false},{"n": "search_notes","c": "업무","d": "메모에서 키워드를 검색한다","p": [["query","str","검색어",true,null,[]]],"tr": ["메모\\s*(에서|중에서)\\s*([\\w가-힣]+)","search notes"],"u": "메모에서 배포 찾아","m": false},{"n": "book_meeting","c": "회의","d": "회의를 예약한다","p": [["topic","str","회의 주제",true,null,[]],["at","str","시작 시각 (예: 15:00)",false,"15:00",[]],["minutes","int","길이(분)",false,30,[]]],"tr": ["회의\\s*(잡|예약|추가|소집)","(\\d{1,2})\\s*시\\s*(에)?\\s*회의","book (a )?meeting"],"u": "15시에 '스프린트 계획' 회의 잡아","m": false},{"n": "list_meetings","c": "회의","d": "예약된 회의 목록을 본다","p": [],"tr": ["회의\\s*(?:목록|일정|뭐|보여|알려|있)","^\\s*회의\\??\\s*$","list meetings"],"u": "회의 일정 보여줘","m": false},{"n": "cancel_meeting","c": "회의","d": "회의를 취소한다","p": [["meeting","str","회의 번호/주제",false,null,[]]],"tr": ["회의\\s*(\\d+)?\\s*(취소|삭제|없애)"],"u": "2번 회의 취소","m": false},{"n": "join_meeting","c": "회의","d": "회의에 참석한다 (회의실로 이동)","p": [["meeting","str","회의 번호/주제",false,null,[]]],"tr": ["회의\\s*(\\d+)?\\s*(참석|들어가|참여|join)","(?:참석|참여)\\s*(?:할게|해|해줘)?\\s*$"],"u": "회의 참석해","m": false},{"n": "write_minutes","c": "회의","d": "회의록을 남긴다","p": [["text","str","회의 내용",true,null,[]]],"tr": ["회의록.*(써|작성|남겨|정리|기록)","\\bminutes\\b"],"u": "회의록 'API 스키마 확정' 작성해","m": false},{"n": "run_build","c": "개발","d": "빌드를 돌린다 (성공/실패와 테스트 수 반환)","p": [],"tr": ["빌드\\s*(돌|해|실행|시작|한번|해봐)","build"],"u": "빌드 돌려봐","m": false},{"n": "run_tests","c": "개발","d": "테스트 스위트를 실행한다","p": [],"tr": ["테스트\\s*(돌|해|실행|시작)","run tests"],"u": "테스트 돌려","m": false},{"n": "check_ci","c": "개발","d": "CI 상태를 확인한다","p": [],"tr": ["CI\\s*(상태|확인|어때|봐)","check ci"],"u": "CI 상태 어때","m": false},{"n": "deploy","c": "개발","d": "배포한다 (빌드가 실패 상태면 거부)","p": [["env","enum","배포 환경",false,"prod",["dev","stage","prod"]]],"tr": ["배포\\s*(해|하자|시작|진행|좀)","deploy"],"u": "배포해","m": false},{"n": "open_pr","c": "개발","d": "PR을 올린다","p": [["title","str","PR 제목",false,null,[]]],"tr": ["PR\\s*(?:를\\s*)?(올려|올리|열어|만들|생성|보내|띄워)","\\bopen (a )?pr\\b"],"u": "PR 올려","m": false},{"n": "review_pr","c": "개발","d": "PR을 리뷰하고 승인한다","p": [["pr","str","PR 번호",false,null,[]]],"tr": ["(?:PR\\s*(\\d+)?\\s*)?(리뷰|승인)(?:까지|도|해|해줘|좀|하고)?","\\breview pr\\b"],"u": "PR 리뷰해","m": false},{"n": "merge_pr","c": "개발","d": "승인된 PR을 머지한다","p": [["pr","str","PR 번호",false,null,[]]],"tr": ["PR\\s*(\\d+)?\\s*(머지|합쳐|합치|merge)"],"u": "PR 머지해","m": false},{"n": "restart_server","c": "개발","d": "서버를 재시작한다","p": [],"tr": ["서버\\s*(재시작|리부트|껔다|다시)","restart server"],"u": "서버 재시작해","m": false},{"n": "check_server","c": "개발","d": "서버 상태/부하를 확인한다","p": [],"tr": ["서버\\s*(상태|부하|어때|확인|봐)","server status"],"u": "서버 상태 어때","m": false},{"n": "create_ticket","c": "개발","d": "버그/이슈 티켓을 만든다","p": [["title","str","티켓 제목",true,null,[]],["priority","enum","우선순위",false,"보통",["낮음","보통","높음","긴급"]]],"tr": ["(티켓|이슈|버그)\\s*(만들|생성|등록|올려)"],"u": "'로그인 500 에러' 티켓 만들어","m": false},{"n": "close_ticket","c": "개발","d": "티켓을 닫는다","p": [["ticket","str","티켓 번호/제목",false,null,[]]],"tr": ["티켓\\s*(\\d+)?\\s*(닫|해결|완료)","(?:닫아|닫아줘|해결했어|해결해)\\s*$"],"u": "티켓 닫아","m": false},{"n": "brew_coffee","c": "휴식","d": "커피를 내려 커피 잔량을 채운다","p": [],"tr": ["커피\\s*(내려|내리|끓여|뽑아|채워)","brew coffee"],"u": "커피 내려줘","m": false},{"n": "drink_coffee","c": "휴식","d": "커피를 한 잔 마신다","p": [],"tr": ["커피\\s*(?:한\\s*)?(?:잔)?\\s*(?:마셔|마시|마실래|마실|마시고|뽑아)","(?:한\\s*잔|마셔|마시고)\\s*(?:할래|해|마셔)?\\s*$","\\bdrink coffee\\b"],"u": "커피 한 잔 마실래","m": false},{"n": "take_break","c": "휴식","d": "잠깐 쉰다 (상태: 멍때리기)","p": [["minutes","int","쉬는 시간(분)",false,10,[]]],"tr": ["(쉬어|휴식|브레이크|break)\\s*(\\d+)?\\s*분?"],"u": "10분 쉬어","m": false},{"n": "stretch","c": "휴식","d": "스트레칭을 한다","p": [],"tr": ["스트레칭|기지개|허리\\s*(펴|아파)","stretch"],"u": "스트레칭 해","m": false},{"n": "water_plant","c": "휴식","d": "화분에 물을 준다","p": [],"tr": ["화분\\s*(물|물줘)|물\\s*(줘|주기)","water (the )?plant"],"u": "화분에 물 줘","m": false},{"n": "get_time","c": "정보","d": "현재 시각과 요일을 알려준다","p": [],"tr": ["(지금|현재)?\\s*몇\\s*시|시간\\s*(알려|뭐)|what time"],"u": "지금 몇 시야","m": false},{"n": "office_stats","c": "정보","d": "사무실 전체 현황을 요약한다","p": [],"tr": ["(사무실|오피스)\\s*(현황|상태|통계|요약)","office (stats|status)"],"u": "사무실 현황 알려줘","m": false},{"n": "list_agents","c": "정보","d": "사무실 직원 목록을 본다","p": [],"tr": ["(직원|팀원|동료)\\s*(목록|누구|보여|리스트)","list agents"],"u": "직원 목록 보여줘","m": false},{"n": "agent_info","c": "정보","d": "특정 직원의 상태와 기분을 알려준다","p": [["agent","str","직원 이름",false,null,[]]],"tr": ["([\\w가-힣]+)\\s*(은|는|이)\\s*(뭐|뭐해|상태|어때)"],"u": "서연이는 뭐 해","m": false},{"n": "calc","c": "정보","d": "간단한 계산을 한다 (사칙연산/괄호/퍼센트)","p": [["expr","str","계산식",true,null,[]]],"tr": ["(?:계산|얼마|몇이야)\\s*([0-9\\.\\+\\-\\*/%() ]+)","([0-9\\.\\+\\-\\*/%() ]{3,})\\s*(?:계산|은|는|이야|해줘)","\\b(?:calculate|calc)\\b"],"u": "(1200*3)/4 계산해","m": false},{"n": "file_read","c": "파일","d": "파일 내용을 읽는다 (앞부분 200줄)","p": [["path","str","파일 경로",true,null,[]],["lines","int","읽을 줄 수",false,200,[]]],"tr": ["([\\w./\\-]+\\.(?:py|js|html|md|txt|json|csv|yml|yaml|css|log|toml|ini))\\s*(?:읽|열어|보여|내용)"],"u": "main.py 읽어줘","m": true},{"n": "file_write","c": "파일","d": "파일을 새로 쓰거나 덮어쓴다","p": [["path","str","파일 경로",true,null,[]],["content","str","내용",true,null,[]]],"tr": ["([\\w./\\-]+\\.[a-z]{2,4})\\s*(?:에|로)?\\s*(?:저장|써|작성)"],"u": "notes.md 에 '회의 정리' 저장해","m": true},{"n": "file_append","c": "파일","d": "파일 끝에 내용을 덧붙인다","p": [["path","str","파일 경로",true,null,[]],["content","str","덧붙일 내용",true,null,[]]],"tr": ["([\\w./\\-]+\\.[a-z]{2,4})\\s*(?:에|뒤에)?\\s*추가"],"u": "log.txt 에 '빌드 성공' 추가해","m": true},{"n": "file_list","c": "파일","d": "폴더 안의 파일 목록","p": [["path","str","폴더 경로",false,".",[]]],"tr": ["(?:파일|폴더|디렉터리)\\s*(?:목록|리스트)","ls\\s*([\\w./\\-]*)"],"u": "파일 목록 보여줘","m": true},{"n": "file_mkdir","c": "파일","d": "폴더를 만든다","p": [["path","str","폴더 경로",true,null,[]]],"tr": ["([\\w./\\-]+)\\s*폴더\\s*(?:만들|생성)"],"u": "build 폴더 만들어","m": true},{"n": "file_delete","c": "파일","d": "파일/폴더를 삭제한다","p": [["path","str","대상 경로",true,null,[]]],"tr": ["([\\w./\\-]+)\\s*(?:삭제|지워)"],"u": "temp.txt 삭제해","m": true},{"n": "file_info","c": "파일","d": "파일 크기·수정시각·줄 수","p": [["path","str","경로",true,null,[]]],"tr": ["([\\w./\\-]+\\.[a-z]{2,4})\\s*(?:정보|크기|몇 줄)"],"u": "tools.py 정보 보여줘","m": true},{"n": "run_command","c": "실행","d": "셸 명령을 실제로 실행한다","p": [["cmd","str","명령어",true,null,[]],["timeout","int","제한 초",false,40,[]]],"tr": ["(?:명령어?|터미널|셸)\\s*(?:실행|돌려)\\s*[:：]?\\s*(.+)","^\\s*((?:ls|pwd|cat|echo|python|pip|git)\\b.*)"],"u": "명령어 실행: ls -la","m": true},{"n": "run_python","c": "실행","d": "파이썬 코드를 실제로 실행한다 (파일 IO 가능)","p": [["code","str","실행할 코드",true,null,[]],["timeout","int","제한 초",false,60,[]]],"tr": ["파이썬(?:으로)?\\s*(?:실행|돌려)\\s*[:：]?\\s*(.+)","python\\s+run\\s*[:：]\\s*(.+)"],"u": "파이썬 실행: print(sum(range(10)))","m": true},{"n": "pip_install","c": "실행","d": "pip 으로 패키지를 설치한다","p": [["package","str","패키지 이름",true,null,[]]],"tr": ["(?:pip|패키지)\\s*(?:설치|인스톨)\\s*[:：]?\\s*([\\w.\\-=<>]+)"],"u": "pip 설치 requests","m": true},{"n": "run_pytest","c": "실행","d": "pytest 를 돌린다","p": [["path","str","테스트 경로",false,".",[]]],"tr": ["(?:pytest|유닛\\s*테스트)\\s*(?:돌려|실행)?"],"u": "pytest 돌려","m": true},{"n": "env_info","c": "실행","d": "파이썬/OS/작업폴더 정보","p": [],"tr": ["(?:환경|버전)\\s*(?:정보|알려)","python\\s*(?:버전|version)"],"u": "환경 정보 알려줘","m": true},{"n": "git_status","c": "깃","d": "현재 저장소 상태","p": [["path","str","저장소 경로",false,".",[]]],"tr": ["git\\s*(?:상태|status)","깃\\s*상태"],"u": "git 상태 보여줘","m": true},{"n": "git_diff","c": "깃","d": "변경 내용(diff) 확인","p": [["path","str","저장소 경로",false,".",[]]],"tr": ["git\\s*diff","깃\\s*(?:변경|diff)"],"u": "git diff 보여줘","m": true},{"n": "git_commit","c": "깃","d": "변경을 커밋한다","p": [["message","str","커밋 메시지",true,null,[]],["path","str","저장소 경로",false,".",[]]],"tr": ["커밋\\s*[:：]?\\s*(.+)","git\\s*commit\\s+(.+)"],"u": "커밋: 도구 40개 추가","m": true},{"n": "preview_html","c": "미리보기","d": "HTML 을 만들어 브라우저로 바로 보여준다","p": [["html","str","HTML 코드",true,null,[]],["name","str","파일 이름",false,"preview",[]]],"tr": ["(?:html|페이지)\\s*미리보기","미리보기\\s*[:：]\\s*(.+)"],"u": "미리보기: <h1>안녕</h1>","m": true},{"n": "preview_file","c": "미리보기","d": "이미지/문서 파일을 기본 앱으로 연다","p": [["path","str","파일 경로",true,null,[]]],"tr": ["([\\w./\\-]+\\.(?:png|jpg|jpeg|pdf|html))\\s*(?:열어|미리보기)"],"u": "shot.png 열어줘","m": true}];
+const TOOL_META=[{"n": "move_to_desk","c": "이동","d": "자기 책상으로 걸어가서 코딩 상태가 된다","p": [],"tr": ["(책상|자리|데스크)(으로|로|에)?\\s*(가|돌아|복귀|앉)","go to (my )?desk"],"u": "내 자리로 돌아가","m": false},{"n": "move_to_coffee","c": "이동","d": "커피 머신 앞으로 이동한다","p": [],"tr": ["커피\\s*(머신|포트|타러|마시러)","coffee (machine|run)"],"u": "커피 타러 가","m": false},{"n": "move_to_meeting","c": "이동","d": "회의실 테이블로 이동한다","p": [],"tr": ["회의실(로|에)?\\s*(가|이동|들어)","go to (the )?meeting"],"u": "회의실로 가","m": false},{"n": "move_to_agent","c": "이동","d": "다른 직원 옆으로 걸어간다","p": [["agent","str","찾아갈 직원 이름",true,null,[]]],"tr": ["([\\w가-힣]+)\\s*(에게|한테|옆으로|쪽으로)\\s*(가|가서|이동)"],"u": "서연이 옆으로 가","m": false},{"n": "wander","c": "이동","d": "아무 데나 어슬렁어슬렁 걷는다","p": [],"tr": ["(산책|어슬렁|돌아다|배회|걷)","wander|stroll"],"u": "좀 돌아다녀봐","m": false},{"n": "go_to_xy","c": "이동","d": "지정한 타일 좌표로 이동한다 (x:1~22, y:2~13)","p": [["x","int","가로 타일",true,null,[]],["y","int","세로 타일",true,null,[]]],"tr": ["좌표\\s*(\\d+)\\s*[, ]\\s*(\\d+)"],"u": "좌표 12 8 로 가","m": false},{"n": "say","c": "대화","d": "말풍선으로 한마디 한다","p": [["text","str","할 말",true,null,[]]],"tr": ["(말해|외쳐|소리쳐|한마디)","\\bsay\\b"],"u": "'배포 시작합니다' 라고 말해","m": false},{"n": "whisper","c": "대화","d": "특정 직원에게만 조용히 말한다","p": [["agent","str","대상 직원",true,null,[]],["text","str","속삭일 말",true,null,[]]],"tr": ["([\\w가-힣]+)\\s*(에게|한테)\\s*(귓속말|속삭|살짝)"],"u": "지호에게 귓속말로 '테스트 깨졌어'","m": false},{"n": "broadcast","c": "대화","d": "사무실 전원에게 공지한다","p": [["text","str","공지 내용",true,null,[]]],"tr": ["(?:전원|모두|다들|전체).{0,24}(?:공지|알려|말해|방송|외쳐)","\\bbroadcast\\b"],"u": "전원에게 '잠깐 회의합시다' 공지해","m": false},{"n": "ask_colleague","c": "대화","d": "동료에게 질문하고 AI 답변을 받아온다","p": [["agent","str","물어볼 동료",true,null,[]],["question","str","질문",true,null,[]]],"tr": ["([\\w가-힣]+)\\s*(에게|한테)\\s*(물어|질문|물어봐)","(물어봐|질문해)\\s*([\\w가-힣]+)?"],"u": "도윤에게 '빌드 왜 깨졌어?' 물어봐","m": false},{"n": "set_mood","c": "대화","d": "기분/컨디션을 바꾼다","p": [["mood","enum","기분",true,"평온",["평온","집중","신남","피곤","짜증","뿌듯"]]],"tr": ["(기분|컨디션|무드)\\s*(을|를|:)?\\s*(평온|집중|신남|피곤|짜증|뿌듯)"],"u": "기분을 신남으로 바꿔","m": false},{"n": "compliment","c": "대화","d": "동료를 칭찬해서 사기를 올린다","p": [["agent","str","칭찬할 동료",true,null,[]],["text","str","칭찬 내용",false,null,[]]],"tr": ["(칭찬|고마워|멋지|잘했)"],"u": "서연이 칭찬해줘","m": false},{"n": "create_task","c": "업무","d": "업무 보드에 새 할 일을 추가한다","p": [["title","str","할 일 제목",true,null,[]],["priority","enum","우선순위",false,"보통",["낮음","보통","높음","긴급"]]],"tr": ["(할 일|태스크|업무|todo)\\s*(추가|만들|등록|생성)","(추가|등록)해"],"u": "'API 문서 정리' 할 일 추가해","m": false},{"n": "list_tasks","c": "업무","d": "업무 보드의 할 일 목록을 본다","p": [["only_open","bool","안 끝난 것만",false,true,[]]],"tr": ["(?:할 ?일|태스크|업무)\\s*(?:목록|리스트|뭐|보여|알려|있)","^\\s*(?:할 ?일|태스크)\\??\\s*$","list tasks"],"u": "할 일 목록 보여줘","m": false},{"n": "complete_task","c": "업무","d": "할 일을 완료 처리한다","p": [["task","str","할 일 번호 또는 제목",true,null,[]]],"tr": ["(할 일|태스크|업무)\\s*(\\d+|[\\w가-힣]+)?\\s*(완료|끝냈|다 했|done)"],"u": "2번 할 일 완료","m": false},{"n": "assign_task","c": "업무","d": "할 일을 다른 직원에게 배정한다","p": [["task","str","할 일",true,null,[]],["agent","str","담당자",true,null,[]]],"tr": ["(?:할 ?일|태스크|업무)\\s*(\\d+)?.*?([\\w가-힣]{1,8})(?:에게|한테).*(?:맡|배정|할당|assign)","(?:맡겨|배정해|할당해)\\s*$"],"u": "1번 할 일을 하늘에게 맡겨","m": false},{"n": "set_priority","c": "업무","d": "할 일의 우선순위를 바꾼다","p": [["task","str","할 일",true,null,[]],["priority","enum","우선순위",true,"높음",["낮음","보통","높음","긴급"]]],"tr": ["(우선순위|중요도)\\s*(을|를)?\\s*(낮음|보통|높음|긴급)"],"u": "이 할 일 우선순위 긴급으로","m": false},{"n": "delete_task","c": "업무","d": "할 일을 보드에서 지운다","p": [["task","str","할 일",true,null,[]]],"tr": ["(할 일|태스크)\\s*(\\d+|[\\w가-힣]+)?\\s*(삭제|지워|없애)"],"u": "3번 할 일 지워","m": false},{"n": "start_focus","c": "업무","d": "집중 모드(뽀모도로)를 시작한다","p": [["minutes","int","집중 시간(분)",false,25,[]]],"tr": ["(\\d+)\\s*분\\s*(?:동안\\s*)?집중","집중\\s*(?:모드)?\\s*(?:시작|시작해|해|들어가|on)","뽀모도로\\s*(?:시작|켜|on)?","\\bfocus\\b"],"u": "25분 집중 시작","m": false},{"n": "stop_focus","c": "업무","d": "집중 모드를 끝낸다","p": [],"tr": ["집중\\s*(끝|종료|그만|해제)","stop focus"],"u": "집중 끝내","m": false},{"n": "log_work","c": "업무","d": "작업 시간을 기록한다","p": [["minutes","int","걸린 시간(분)",true,null,[]],["what","str","무슨 일이었는지",false,null,[]]],"tr": ["(?:작업|업무)\\s*기록","(\\d+)\\s*분\\s*(?:동안\\s*)?(?:작업|일)?\\s*(?:기록|로그|했)"],"u": "30분 로그인 작업 기록해","m": false},{"n": "write_note","c": "업무","d": "메모를 남긴다","p": [["text","str","메모 내용",true,null,[]]],"tr": ["(?:메모|노트)\\s*(?:로|을|를|:)?\\s*.{0,30}(?:해|남겨|써|쓰고|추가|저장)","\\bwrite (a )?note\\b"],"u": "'내일 배포 준비' 메모해","m": false},{"n": "read_notes","c": "업무","d": "최근 메모를 읽는다","p": [],"tr": ["(?:메모|노트)\\s*(?:읽|보여|뭐|목록)","(?:읽어봐|읽어줘)\\s*$","\\bread notes\\b"],"u": "메모 보여줘","m": false},{"n": "search_notes","c": "업무","d": "메모에서 키워드를 검색한다","p": [["query","str","검색어",true,null,[]]],"tr": ["메모\\s*(에서|중에서)\\s*([\\w가-힣]+)","search notes"],"u": "메모에서 배포 찾아","m": false},{"n": "book_meeting","c": "회의","d": "회의를 예약한다","p": [["topic","str","회의 주제",true,null,[]],["at","str","시작 시각 (예: 15:00)",false,"15:00",[]],["minutes","int","길이(분)",false,30,[]]],"tr": ["회의\\s*(잡|예약|추가|소집)","(\\d{1,2})\\s*시\\s*(에)?\\s*회의","book (a )?meeting"],"u": "15시에 '스프린트 계획' 회의 잡아","m": false},{"n": "list_meetings","c": "회의","d": "예약된 회의 목록을 본다","p": [],"tr": ["회의\\s*(?:목록|일정|뭐|보여|알려|있)","^\\s*회의\\??\\s*$","list meetings"],"u": "회의 일정 보여줘","m": false},{"n": "cancel_meeting","c": "회의","d": "회의를 취소한다","p": [["meeting","str","회의 번호/주제",false,null,[]]],"tr": ["회의\\s*(\\d+)?\\s*(취소|삭제|없애)"],"u": "2번 회의 취소","m": false},{"n": "join_meeting","c": "회의","d": "회의에 참석한다 (회의실로 이동)","p": [["meeting","str","회의 번호/주제",false,null,[]]],"tr": ["회의\\s*(\\d+)?\\s*(참석|들어가|참여|join)","(?:참석|참여)\\s*(?:할게|해|해줘)?\\s*$"],"u": "회의 참석해","m": false},{"n": "write_minutes","c": "회의","d": "회의록을 남긴다","p": [["text","str","회의 내용",true,null,[]]],"tr": ["회의록.*(써|작성|남겨|정리|기록)","\\bminutes\\b"],"u": "회의록 'API 스키마 확정' 작성해","m": false},{"n": "run_build","c": "개발","d": "빌드를 돌린다 (성공/실패와 테스트 수 반환)","p": [],"tr": ["빌드\\s*(돌|해|실행|시작|한번|해봐)","build"],"u": "빌드 돌려봐","m": false},{"n": "run_tests","c": "개발","d": "테스트 스위트를 실행한다","p": [],"tr": ["테스트\\s*(돌|해|실행|시작)","run tests"],"u": "테스트 돌려","m": false},{"n": "check_ci","c": "개발","d": "CI 상태를 확인한다","p": [],"tr": ["CI\\s*(상태|확인|어때|봐)","check ci"],"u": "CI 상태 어때","m": false},{"n": "deploy","c": "개발","d": "배포한다 (빌드가 실패 상태면 거부)","p": [["env","enum","배포 환경",false,"prod",["dev","stage","prod"]]],"tr": ["배포\\s*(해|하자|시작|진행|좀)","deploy"],"u": "배포해","m": false},{"n": "open_pr","c": "개발","d": "PR을 올린다","p": [["title","str","PR 제목",false,null,[]]],"tr": ["PR\\s*(?:를\\s*)?(올려|올리|열어|만들|생성|보내|띄워)","\\bopen (a )?pr\\b"],"u": "PR 올려","m": false},{"n": "review_pr","c": "개발","d": "PR을 리뷰하고 승인한다","p": [["pr","str","PR 번호",false,null,[]]],"tr": ["(?:PR\\s*(\\d+)?\\s*)?(리뷰|승인)(?:까지|도|해|해줘|좀|하고)?","\\breview pr\\b"],"u": "PR 리뷰해","m": false},{"n": "merge_pr","c": "개발","d": "승인된 PR을 머지한다","p": [["pr","str","PR 번호",false,null,[]]],"tr": ["PR\\s*(\\d+)?\\s*(머지|합쳐|합치|merge)"],"u": "PR 머지해","m": false},{"n": "restart_server","c": "개발","d": "서버를 재시작한다","p": [],"tr": ["서버\\s*(재시작|리부트|껔다|다시)","restart server"],"u": "서버 재시작해","m": false},{"n": "check_server","c": "개발","d": "서버 상태/부하를 확인한다","p": [],"tr": ["서버\\s*(상태|부하|어때|확인|봐)","server status"],"u": "서버 상태 어때","m": false},{"n": "create_ticket","c": "개발","d": "버그/이슈 티켓을 만든다","p": [["title","str","티켓 제목",true,null,[]],["priority","enum","우선순위",false,"보통",["낮음","보통","높음","긴급"]]],"tr": ["(티켓|이슈|버그)\\s*(만들|생성|등록|올려)"],"u": "'로그인 500 에러' 티켓 만들어","m": false},{"n": "close_ticket","c": "개발","d": "티켓을 닫는다","p": [["ticket","str","티켓 번호/제목",false,null,[]]],"tr": ["티켓\\s*(\\d+)?\\s*(닫|해결|완료)","(?:닫아|닫아줘|해결했어|해결해)\\s*$"],"u": "티켓 닫아","m": false},{"n": "brew_coffee","c": "휴식","d": "커피를 내려 커피 잔량을 채운다","p": [],"tr": ["커피\\s*(내려|내리|끓여|뽑아|채워)","brew coffee"],"u": "커피 내려줘","m": false},{"n": "drink_coffee","c": "휴식","d": "커피를 한 잔 마신다","p": [],"tr": ["커피\\s*(?:한\\s*)?(?:잔)?\\s*(?:마셔|마시|마실래|마실|마시고|뽑아)","(?:한\\s*잔|마셔|마시고)\\s*(?:할래|해|마셔)?\\s*$","\\bdrink coffee\\b"],"u": "커피 한 잔 마실래","m": false},{"n": "take_break","c": "휴식","d": "잠깐 쉰다 (상태: 멍때리기)","p": [["minutes","int","쉬는 시간(분)",false,10,[]]],"tr": ["(쉬어|휴식|브레이크|break)\\s*(\\d+)?\\s*분?"],"u": "10분 쉬어","m": false},{"n": "stretch","c": "휴식","d": "스트레칭을 한다","p": [],"tr": ["스트레칭|기지개|허리\\s*(펴|아파)","stretch"],"u": "스트레칭 해","m": false},{"n": "water_plant","c": "휴식","d": "화분에 물을 준다","p": [],"tr": ["화분\\s*(물|물줘)|물\\s*(줘|주기)","water (the )?plant"],"u": "화분에 물 줘","m": false},{"n": "get_time","c": "정보","d": "현재 시각과 요일을 알려준다","p": [],"tr": ["(지금|현재)?\\s*몇\\s*시|시간\\s*(알려|뭐)|what time"],"u": "지금 몇 시야","m": false},{"n": "office_stats","c": "정보","d": "사무실 전체 현황을 요약한다","p": [],"tr": ["(사무실|오피스)\\s*(현황|상태|통계|요약)","office (stats|status)"],"u": "사무실 현황 알려줘","m": false},{"n": "list_agents","c": "정보","d": "사무실 직원 목록을 본다","p": [],"tr": ["(직원|팀원|동료)\\s*(목록|누구|보여|리스트)","list agents"],"u": "직원 목록 보여줘","m": false},{"n": "agent_info","c": "정보","d": "특정 직원의 상태와 기분을 알려준다","p": [["agent","str","직원 이름",false,null,[]]],"tr": ["([\\w가-힣]+)\\s*(은|는|이)\\s*(뭐|뭐해|상태|어때)"],"u": "서연이는 뭐 해","m": false},{"n": "calc","c": "정보","d": "간단한 계산을 한다 (사칙연산/괄호/퍼센트)","p": [["expr","str","계산식",true,null,[]]],"tr": ["(?:계산|얼마|몇이야)\\s*([0-9\\.\\+\\-\\*/%() ]+)","([0-9\\.\\+\\-\\*/%() ]{3,})\\s*(?:계산|은|는|이야|해줘)","\\b(?:calculate|calc)\\b"],"u": "(1200*3)/4 계산해","m": false},{"n": "file_read","c": "파일","d": "파일 내용을 읽는다 (앞부분 200줄)","p": [["path","str","파일 경로",true,null,[]],["lines","int","읽을 줄 수",false,200,[]]],"tr": ["([\\w./\\-]+\\.(?:py|js|html|md|txt|json|csv|yml|yaml|css|log|toml|ini))\\s*(?:읽|열어|보여|내용)"],"u": "main.py 읽어줘","m": true},{"n": "file_write","c": "파일","d": "파일을 새로 쓰거나 덮어쓴다","p": [["path","str","파일 경로",true,null,[]],["content","str","내용",true,null,[]]],"tr": ["([\\w./\\-]+\\.[a-z]{2,4})\\s*(?:에|로)?\\s*(?:저장|써|작성)"],"u": "notes.md 에 '회의 정리' 저장해","m": true},{"n": "file_append","c": "파일","d": "파일 끝에 내용을 덧붙인다","p": [["path","str","파일 경로",true,null,[]],["content","str","덧붙일 내용",true,null,[]]],"tr": ["([\\w./\\-]+\\.[a-z]{2,4})\\s*(?:에|뒤에)?\\s*추가"],"u": "log.txt 에 '빌드 성공' 추가해","m": true},{"n": "file_list","c": "파일","d": "폴더 안의 파일 목록","p": [["path","str","폴더 경로",false,".",[]]],"tr": ["(?:파일|폴더|디렉터리)\\s*(?:목록|리스트)","ls\\s*([\\w./\\-]*)"],"u": "파일 목록 보여줘","m": true},{"n": "file_mkdir","c": "파일","d": "폴더를 만든다","p": [["path","str","폴더 경로",true,null,[]]],"tr": ["([\\w./\\-]+)\\s*폴더\\s*(?:만들|생성)"],"u": "build 폴더 만들어","m": true},{"n": "file_delete","c": "파일","d": "파일/폴더를 삭제한다","p": [["path","str","대상 경로",true,null,[]]],"tr": ["([\\w./\\-]+)\\s*(?:삭제|지워)"],"u": "temp.txt 삭제해","m": true},{"n": "file_info","c": "파일","d": "파일 크기·수정시각·줄 수","p": [["path","str","경로",true,null,[]]],"tr": ["([\\w./\\-]+\\.[a-z]{2,4})\\s*(?:정보|크기|몇 줄)"],"u": "tools.py 정보 보여줘","m": true},{"n": "run_command","c": "실행","d": "셸 명령을 실제로 실행한다","p": [["cmd","str","명령어",true,null,[]],["timeout","int","제한 초",false,40,[]]],"tr": ["(?:명령어?|터미널|셸)\\s*(?:실행|돌려)\\s*[:：]?\\s*(.+)","^\\s*((?:ls|pwd|cat|echo|python|pip|git)\\b.*)"],"u": "명령어 실행: ls -la","m": true},{"n": "run_python","c": "실행","d": "파이썬 코드를 실제로 실행한다 (파일 IO 가능)","p": [["code","str","실행할 코드",true,null,[]],["timeout","int","제한 초",false,60,[]]],"tr": ["파이썬(?:으로)?\\s*(?:실행|돌려)\\s*[:：]?\\s*(.+)","python\\s+run\\s*[:：]\\s*(.+)"],"u": "파이썬 실행: print(sum(range(10)))","m": true},{"n": "pip_install","c": "실행","d": "pip 으로 패키지를 설치한다","p": [["package","str","패키지 이름",true,null,[]]],"tr": ["(?:pip|패키지)\\s*(?:설치|인스톨)\\s*[:：]?\\s*([\\w.\\-=<>]+)"],"u": "pip 설치 requests","m": true},{"n": "run_pytest","c": "실행","d": "pytest 를 돌린다","p": [["path","str","테스트 경로",false,".",[]]],"tr": ["(?:pytest|유닛\\s*테스트)\\s*(?:돌려|실행)?"],"u": "pytest 돌려","m": true},{"n": "env_info","c": "실행","d": "파이썬/OS/작업폴더 정보","p": [],"tr": ["(?:환경|버전)\\s*(?:정보|알려)","python\\s*(?:버전|version)"],"u": "환경 정보 알려줘","m": true},{"n": "git_status","c": "깃","d": "현재 저장소 상태","p": [["path","str","저장소 경로",false,".",[]]],"tr": ["git\\s*(?:상태|status)","깃\\s*상태"],"u": "git 상태 보여줘","m": true},{"n": "git_diff","c": "깃","d": "변경 내용(diff) 확인","p": [["path","str","저장소 경로",false,".",[]]],"tr": ["git\\s*diff","깃\\s*(?:변경|diff)"],"u": "git diff 보여줘","m": true},{"n": "git_commit","c": "깃","d": "변경을 커밋한다","p": [["message","str","커밋 메시지",true,null,[]],["path","str","저장소 경로",false,".",[]]],"tr": ["커밋\\s*[:：]?\\s*(.+)","git\\s*commit\\s+(.+)"],"u": "커밋: 도구 40개 추가","m": true},{"n": "preview_html","c": "미리보기","d": "HTML 을 만들어 브라우저로 바로 보여준다","p": [["html","str","HTML 코드",true,null,[]],["name","str","파일 이름",false,"preview",[]]],"tr": ["(?:html|페이지)\\s*미리보기","미리보기\\s*[:：]\\s*(.+)"],"u": "미리보기: <h1>안녕</h1>","m": true},{"n": "preview_file","c": "미리보기","d": "이미지/문서 파일을 기본 앱으로 연다","p": [["path","str","파일 경로",true,null,[]]],"tr": ["([\\w./\\-]+\\.(?:png|jpg|jpeg|pdf|html))\\s*(?:열어|미리보기)"],"u": "shot.png 열어줘","m": true},
+  {n:'dispatch_orders', c:'협업', d:'상사가 직원들에게 업무를 나눠 지시한다', tr:['지시|명령|시키|맡겨|나눠|분배','상사|팀장|팀원|다들|각자|전부']},
+];
 </script>
 <script id="tools-code">/* =========================================================================
    tools.js — AI 직원 도구 50개 (웹 버전)
@@ -2653,6 +2807,62 @@ RUN.delegate_work = (a, x) => {
   return { ok: true, msg: `${tgt.name}(${tgt.role}) ← #${item.id} ${task} · ${kind} · ${item.priority}` };
 };
 
+
+/* 도구: dispatch_orders — 상사가 직원들에게 명령을 내린다 */
+function splitGoal(caller, goal) {
+  const text = String(goal || '').trim();
+  const parts = [];
+  const push = (name, title) => { if (name && title && !parts.some(p => p.to === name)) parts.push({ to: name, title: title.slice(0, 70) }); };
+  // 1) 직업별 키워드로 나누기
+  const rules = [
+    [/api|서버|db|데이터베이스|쿼리|백엔드|로그인|결제|인증/i, '백엔드 엔지니어'],
+    [/ui|화면|버튼|디자인|색|레이아웃|css|스타일/i, '프론트엔드 엔지니어'],
+    [/테스트|버그|검증|qa|오류|에러/i, 'QA 엔지니어'],
+    [/배포|서버 ?올리|도커|ci|릴리즈|운영/i, 'DevOps'],
+    [/데이터|분석|지표|통계|리포트/i, '데이터 분석가'],
+    [/안드로이드|모바일|앱|apk|ios/i, '모바일 개발자'],
+    [/문서|가이드|readme|설명서|정리/i, '테크니컬 라이터'],
+    [/보안|권한|취약|암호화/i, '보안 엔지니어'],
+    [/마케팅|홍보|광고|sns/i, '마케터'],
+    [/회의|일정|계획|우선순위/i, 'PM']
+  ];
+  const hits = rules.filter(([re]) => re.test(text)).map(([, role]) => role);
+  for (const role of hits.slice(0, 4)) {
+    const who = agents.find(x => x.role === role && x !== caller) ||
+                agents.find(x => x.role.indexOf(role.split(' ')[0]) >= 0 && x !== caller);
+    if (who) push(who.name, text);
+  }
+  // 2) 아무도 못 찾으면 가장 한가한 직원 2명에게
+  if (!parts.length) {
+    const idle = agents.filter(x => x !== caller).slice(0, 2);
+    idle.forEach((x, i) => push(x.name, idle.length > 1 ? `${text} (${i + 1}파트)` : text));
+  }
+  return parts;
+}
+
+RUN.dispatch_orders = (a, x) => {
+  let orders = Array.isArray(x.orders) ? x.orders.filter(o => o && (o.to || o.name)) : [];
+  if (!orders.length) orders = splitGoal(a, x.goal || x.task || '');
+  if (!orders.length) return { ok: false, msg: '지시할 직원을 찾지 못했어요.' };
+  const done = [];
+  for (const o of orders.slice(0, 6)) {
+    const tgt = findAgent(o.to || o.name, null);
+    if (!tgt || tgt === a) continue;
+    const title = String(o.title || o.task || x.goal || '업무').slice(0, 70);
+    const item = { id: WORLD.taskNo++, title, priority: o.priority || '높음', owner: tgt.name, done: false, by: a.name, kind: '지시' };
+    WORLD.tasks.push(item);
+    tgt.tasks = tgt.tasks || [];
+    tgt.tasks.push(item);
+    tgt.state = 'work'; tgt.pose = 'sit'; tgt.timer = 9; tgt.paused = false;
+    tgt.say(`상사 지시: ${title}`, 7);
+    done.push(`${tgt.name}(${tgt.role}) ← #${item.id} ${title}`);
+  }
+  if (!done.length) return { ok: false, msg: '지시 대상을 찾지 못했어요.' };
+  a.say(`지시 완료! ${done.length}명에게 맡겼어요.`, 7);
+  WORLD.notice = `${a.name} 지시 → ${done.length}명`; WORLD.noticeT = 5;
+  return { ok: true, msg: '상사 지시: ' + done.join(' / ') };
+};
+
 function planTools(text, limit = 3) {
   const src = String(text || '');
   if (!src) return [];
@@ -2754,11 +2964,12 @@ const TOOL_RULES = `너는 픽셀 오피스에서 일하는 AI 직원이고, 아
 function toolCatalog() {
   return TOOL_CATS.map(c => '[' + c + ']\n' + TOOL_META.filter(t => t.c === c).map(t => `- ${t.n}: ${t.d}`).join('\n')).join('\n');
 }
-function buildToolMessages(a, text, obs) {
+function buildToolMessages(a, text, obs, att) {
   const sys = `${TOOL_RULES}\n\n[사용 가능한 도구 ${TOOL_META.length}개]\n${toolCatalog()}\n\n너의 이름은 ${a.name}, 직책은 ${a.role}. 성격: ${a.persona}. 지금 상태: ${a.stateLabel()}.`;
   const msgs = [{ role: 'system', content: sys }];
   a.history.filter(m => m.role === 'user' || m.role === 'assistant').slice(-8).forEach(m => msgs.push({ role: m.role, content: m.content }));
   msgs.push({ role: 'user', content: text });
+  try{ if(typeof withAttachments==='function') withAttachments(msgs, att, (loadAI().provider||'embedded')); }catch(e){}
   if (obs) msgs.push({ role: 'user', content: `[방금 실행한 도구 결과]\n${obs}\n이 결과를 자연스럽게 1~3문장으로 전달해. 필요하면 도구를 더 써도 된다.` });
   return msgs;
 }
@@ -2813,11 +3024,16 @@ function composeReply(calls) {
   return parts.join(' ').slice(0, 260);
 }
 
-async function runToolsTurn(a, text) {
+async function runToolsTurn(a, text, att) {
   const plan = planTools(text);
   try {
-    const auto = autoDelegateArgs(a, text);       /* 코드 작업은 거의 항상 팀원에게 */
-    if (auto) plan.unshift(['delegate_work', auto]);
+    if (typeof isBoss === 'function' && isBoss(a) && !plan.some(p => p[0] === 'dispatch_orders')) {
+      /* 상사에게 말하면 항상 팀원 지시로 이어진다 */
+      plan.unshift(['dispatch_orders', { goal: text }]);
+    } else {
+      const auto = autoDelegateArgs(a, text);     /* 코드 작업은 거의 항상 팀원에게 */
+      if (auto) plan.unshift(['delegate_work', auto]);
+    }
   } catch (e) {}
   let calls = [];
   const seen = new Set();
@@ -2829,7 +3045,7 @@ async function runToolsTurn(a, text) {
   }
   let reply = '', src = '';
   try {
-    let msgs = buildToolMessages(a, text, obsText(calls));
+    let msgs = buildToolMessages(a, text, obsText(calls), att);
     for (let step = 0; step < 2; step++) {
       const r = await askAI(msgs, text);
       src = r.src || src;
@@ -2844,7 +3060,7 @@ async function runToolsTurn(a, text) {
           calls.push(c); extra.push(c);
         }
         if (extra.length) {
-          msgs = buildToolMessages(a, text, obsText(calls));
+          msgs = buildToolMessages(a, text, obsText(calls), att);
           continue;
         }
         reply = composeReply(calls); break;

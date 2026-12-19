@@ -55,7 +55,9 @@ ROLES = [
     ("리서처", "근거 자료를 찾아 인용한다"),
     ("영업", "고객의 문제를 먼저 묻는다"),
     ("사운드 디자이너", "소리의 결로 분위기를 만든다"),
+    ("상사(팀장)", "지시하고 조율하는 걸 좋아한다. 팀원에게 일을 나눠 맡긴다"),
 ]
+BOSS_ROLE = 18
 
 DEFAULT_LOOKS = [
     {"name": "민준", "role": 0, "skin": 0, "hair": 0, "shirt": 0, "acc": 1, "hair_style": 0, "outfit": 2},
@@ -64,6 +66,7 @@ DEFAULT_LOOKS = [
     {"name": "하늘", "role": 3, "skin": 3, "hair": 5, "shirt": 3, "acc": 0, "hair_style": 1, "outfit": 3},
     {"name": "도윤", "role": 4, "skin": 0, "hair": 2, "shirt": 4, "acc": 5, "hair_style": 5, "outfit": 0},
     {"name": "유나", "role": 5, "skin": 1, "hair": 3, "shirt": 5, "acc": 3, "hair_style": 3, "outfit": 2},
+    {"name": "정우", "role": 18, "skin": 2, "hair": 0, "shirt": 7, "acc": 1, "hair_style": 0, "outfit": 3},
 ]
 
 

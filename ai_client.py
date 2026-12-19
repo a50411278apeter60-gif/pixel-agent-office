@@ -41,13 +41,29 @@ def last_source() -> str:
 
 
 # ------------------------------------------------------------ HTTP 유틸 ----
+_last_error: str = ""
+
+
 def _http(url: str, data: bytes | None = None, headers: dict | None = None, timeout: float = 30) -> str:
+    global _last_error
     hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, data=data, headers=hdrs)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", "replace")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        _last_error = f"HTTP {e.code} {body}".strip()
+        raise
+    except Exception as e:
+        _last_error = str(e)
+        raise
 
 
 def _post_json(url: str, payload: dict, headers: dict | None = None, timeout: float = 30) -> dict:
@@ -66,11 +82,32 @@ def _openai_chat(base_url: str, model: str, messages: list[dict],
         headers.update(extra_headers)
     payload = {"model": model, "messages": messages, "temperature": 0.85,
                "max_tokens": 260, "stream": False}
+    url = base_url.rstrip("/") + "/v1/chat/completions"
     try:
-        obj = _post_json(base_url.rstrip("/") + "/v1/chat/completions", payload, headers, timeout)
-        return (obj["choices"][0]["message"]["content"] or "").strip() or None
+        obj = _post_json(url, payload, headers, timeout)
+        return _content_of(obj)
+    except Exception:
+        # OpenRouter 는 무료 모델이 자주 바뀐다 → 자동 라우터로 한 번 더 시도
+        if "openrouter" in url and model != "openrouter/auto":
+            try:
+                payload["model"] = "openrouter/auto"
+                return _content_of(_post_json(url, payload, headers, timeout))
+            except Exception:
+                return None
+        return None
+
+
+def _content_of(obj: dict) -> str | None:
+    """OpenAI 호환 응답에서 텍스트만 뽑는다 (parts 배열 응답도 처리)."""
+    try:
+        msg = obj["choices"][0]["message"]
     except Exception:
         return None
+    c = msg.get("content")
+    if isinstance(c, list):
+        c = "".join(str(x.get("text", "")) for x in c if isinstance(x, dict))
+    c = (c or "").strip()
+    return c or None
 
 
 # -------------------------------------------------------------- Ollama ----
@@ -236,7 +273,7 @@ def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) 
         elif prov == "openrouter":
             key = (cfg.get("api_key") or "").strip()
             if key:
-                model = (cfg.get("model") or "").strip() or "meta-llama/llama-3.3-70b-instruct:free"
+                model = (cfg.get("model") or "").strip() or "openrouter/auto"
                 text = _openai_chat("https://openrouter.ai/api", model, messages, key, cfg["timeout"],
                                     extra_headers={"HTTP-Referer": "https://base44.com",
                                                    "X-Title": "Pixel Agent Office"})
@@ -245,6 +282,10 @@ def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) 
         if text:
             return text, _last_source
 
+    # 명시적으로 고른 백엔드가 실패한 경우: 조용히 오프라인으로 바꾸지 않고 원인을 알려준다
+    if choice not in ("embedded", "auto", "offline") and _last_error:
+        _last_source = "error"
+        return (f"{choice} 연결은 됐지만 답을 받지 못했어요. 원인: {_last_error}", _last_source)
     _last_source = "offline"
     return _offline_reply(fallback_user_text or (messages[-1]["content"] if messages else "")), _last_source
 
@@ -268,8 +309,21 @@ COLLAB_PROMPT = """너는 픽셀 오피스에서 동료와 함께 일하는 AI �
 5) 존댓말 2~3문장, 이모지 최대 1개, 목록·마크다운 금지."""
 
 
+BOSS_PROMPT = """너는 픽셀 오피스의 상사(팀장)다.
+- 사용자의 지시를 받으면 dispatch_orders 도구로 직원들에게 일을 나눠 지시한다.
+- 직업에 맞게 나눈다: 백엔드→백엔드 엔지니어, UI→프론트엔드 엔지니어, 테스트→QA 엔지니어,
+  배포→DevOps, 데이터→데이터 분석가, 모바일→모바일 개발자, 문서→테크니컬 라이터.
+- 지시한 뒤 누구에게 무엇을 맡겼는지 2~3문장으로 보고한다."""
+
+
+def is_boss(agent) -> bool:
+    role = getattr(agent, "role", "") or ""
+    return ("상사" in role) or ("팀장" in role) or ("매니저" in role)
+
+
 def persona(agent) -> list[dict]:
-    sys = (f"{SYSTEM_PROMPT}\n"
+    head = SYSTEM_PROMPT + ("\n" + BOSS_PROMPT if is_boss(agent) else "")
+    sys = (f"{head}\n"
            f"너의 이름은 {agent.name}, 직책은 {agent.role}이다. "
            f"성격: {agent.persona}. 지금 상태: {agent.state_label()}.")
     msgs = [{"role": "system", "content": sys}]

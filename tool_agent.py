@@ -210,15 +210,20 @@ def run_turn(agent, user_text: str, world, ask=None, max_steps: int = MAX_STEPS,
     ask = ask or ai_client.ask
     turn = Turn()
 
-    # 0) 코드 작업이면 담당 직원에게 먼저 배정 (거의 항상) -----------------
+    # 0) 상사면 직원 지시, 아니면 코드 작업 담당 배정 -----------------------
     auto_args = None
+    auto_tool = "delegate_work"
     try:
         import team as _team
-        auto_args = _team.auto_delegate_args(world, agent, user_text)
+        if _team.is_boss(agent):
+            auto_args = _team.auto_dispatch_args(world, agent, user_text)
+            auto_tool = "dispatch_orders"
+        else:
+            auto_args = _team.auto_delegate_args(world, agent, user_text)
     except Exception:
         auto_args = None
     if auto_args:
-        turn.calls.append(world.call(agent, "delegate_work", auto_args))
+        turn.calls.append(world.call(agent, auto_tool, auto_args))
 
     # 1) 규칙 기반 계획 + 즉시 실행 -------------------------------------
     planned = tools.plan(user_text, world, agent, limit=3)

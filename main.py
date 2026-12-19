@@ -51,7 +51,7 @@ def open_web_version() -> bool:
 
 
 class Game:
-    def __init__(self, agent_count: int = 5, fullscreen: bool = False):
+    def __init__(self, agent_count: int = 7, fullscreen: bool = False):
         pygame.init()
         pygame.display.set_caption("Pixel Agent Office — 무료 AI 에디션")
         icon = resource_path(os.path.join("assets", "icon.png"))
@@ -77,10 +77,26 @@ class Game:
         else:
             looks = custom.load(agent_count)
         self.agents = make_agents(self.office, looks=looks, count=agent_count)
+        # 상사가 없으면 한 명 합류시킨다 (기존 저장 명단에도 적용)
+        try:
+            import team as _team
+            if not any(_team.is_boss(a) for a in self.agents):
+                import custom as _custom
+                idx = len(self.agents)
+                free = [d for d in self.office.desks if all(a.desk is not d for a in self.agents)]
+                look = dict(_custom.DEFAULT_LOOKS[-1])
+                look["name"] = "정우"
+                look["role"] = _custom.BOSS_ROLE
+                self.agents.append(Agent(idx, look, free[0] if free else None,
+                                         self.office, random.Random(900 + idx)))
+        except Exception:
+            pass
+
         self.toolworld = tools.World(self.office, self.agents)
         self.toolworld.ask_fn = lambda m: ai_client.ask(m, wait=6.0)
         self.toolworld.on_spawn = self.spawn_agent        # 도구로 직원 추가
         self.worker = ChatWorker(workers=3)               # 병렬 처리
+        self.attach: list[dict] = []                      # 채팅 첨부 (이미지/텍스트)
 
         self.font = ui.load_font(16)
         self.small = ui.load_font(13)
@@ -169,6 +185,9 @@ class Game:
                     (max(720, e.w), max(460, e.h)), pygame.RESIZABLE
                 )
 
+            elif e.type == pygame.DROPFILE:
+                self.attach_files([e.file])
+
             elif e.type == pygame.KEYDOWN:
                 if self.mode == "chat" and self.agent:
                     action = self.chat.handle_key(e)
@@ -177,9 +196,12 @@ class Game:
                     elif action == "send":
                         text = self.chat.input.strip()
                         self.chat.input = ""
-                        if text:
+                        att = self.attach
+                        self.attach = []
+                        if text or att:
                             self.agent.state = "chat"
-                            self.worker.ask(self.agent, text, self.toolworld)
+                            self.worker.ask(self.agent, text or f"(첨부 {len(att)}개)",
+                                            self.toolworld, attachments=att)
                     continue
 
                 if self.mode == "custom" and self.agent:
@@ -209,6 +231,8 @@ class Game:
                     self.chat.open()
                     if self.agent:
                         self.agent.state = "chat"
+                elif e.key == pygame.K_o and (e.mod & pygame.KMOD_CTRL):
+                    self.pick_file()
                 elif e.key == pygame.K_e:
                     self.mode = "custom"
                 elif e.key == pygame.K_a:
@@ -314,6 +338,44 @@ class Game:
 
     # -------------------------------------------------------------- draw --
     # ------------------------------------------------------- 직원 추가 ----
+    def attach_files(self, paths):
+        """이미지/텍스트 파일을 채팅 첨부로 추가한다."""
+        import base64
+        import mimetypes
+        for path in paths[:4]:
+            try:
+                kind, _ = mimetypes.guess_type(path)
+                if (kind or "").startswith("image/"):
+                    with open(path, "rb") as f:
+                        data = base64.b64encode(f.read()).decode("ascii")
+                    self.attach.append({"kind": "image", "name": os.path.basename(path),
+                                        "data_url": f"data:{kind};base64,{data}"})
+                else:
+                    with open(path, "r", encoding="utf-8", errors="replace") as f:
+                        text = f.read(12000)
+                    self.attach.append({"kind": "text", "name": os.path.basename(path),
+                                        "text": text})
+            except Exception:
+                continue
+
+    def pick_file(self):
+        """파일 선택 대화상자 (tkinter). 없으면 안내만."""
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            paths = filedialog.askopenfilenames(
+                title="채팅에 첨부할 파일 (이미지/텍스트)",
+                filetypes=[("이미지/텍스트", "*.png *.jpg *.jpeg *.webp *.txt *.md *.json *.csv *.log *.py *.js *.html"),
+                           ("모든 파일", "*.*")])
+            root.destroy()
+            if paths:
+                self.attach_files(list(paths))
+        except Exception:
+            self.toolworld.notice = "파일은 창에 끌어다 놓으면 첨부됩니다"
+            self.toolworld.notice_t = 4
+
     def spawn_agent(self, name: str = "", role: str = ""):
         """새 직원을 만든다. (도구/키 입력 둘 다 여기로 온다)"""
         import custom as _custom
@@ -427,7 +489,7 @@ class Game:
 
 def main():
     ap = argparse.ArgumentParser(description="Pixel Agent Office (local free AI)")
-    ap.add_argument("--agents", type=int, default=5)
+    ap.add_argument("--agents", type=int, default=7)
     ap.add_argument("--fullscreen", action="store_true")
     ap.add_argument("--shot", type=str, default="")
     ap.add_argument("--shot-mode", choices=["chat", "custom", "ai", "office", "tools", "run"], default="chat")
@@ -437,7 +499,7 @@ def main():
 
     if args.no_local:
         local_llm.autostart = lambda: False  # type: ignore
-    game = Game(agent_count=max(1, min(6, args.agents)), fullscreen=args.fullscreen)
+    game = Game(agent_count=max(1, min(12, args.agents)), fullscreen=args.fullscreen)
 
     if args.shot:
         game.selected = 0

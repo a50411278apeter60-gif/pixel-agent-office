@@ -202,3 +202,99 @@ def role_guide() -> str:
     for kind, _keys, roles in WORK_ROUTES:
         lines.append(f"{kind}→{roles[0]}")
     return ", ".join(lines)
+
+# --------------------------------------------------------------------------
+# 도구: dispatch_orders — 상사가 직원들에게 명령을 내린다
+# --------------------------------------------------------------------------
+def is_boss(agent) -> bool:
+    """상사/팀장/매니저 역할인지."""
+    try:
+        return bool(agent) and ("상사" in (agent.role or "") or "팀장" in (agent.role or "")
+                                or "매니저" in (agent.role or ""))
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+_ORDER_RULES = (
+    (r"api|서버|db|데이터베이스|쿼리|백엔드|로그인|결제|인증", "백엔드 엔지니어"),
+    (r"ui|화면|버튼|디자인|색|레이아웃|css|스타일", "프론트엔드 엔지니어"),
+    (r"테스트|버그|검증|qa|오류|에러", "QA 엔지니어"),
+    (r"배포|도커|ci|릴리즈|운영", "DevOps"),
+    (r"데이터|분석|지표|통계|리포트", "데이터 분석가"),
+    (r"안드로이드|모바일|앱|apk|ios", "모바일 개발자"),
+    (r"문서|가이드|readme|설명서|정리", "테크니컬 라이터"),
+    (r"보안|권한|취약|암호화", "보안 엔지니어"),
+    (r"마케팅|홍보|광고|sns", "마케터"),
+    (r"회의|일정|계획|우선순위", "PM"),
+)
+
+
+def split_goal(world: World, caller, goal: str) -> list[dict]:
+    """목표 문장을 직업별 지시로 나눈다."""
+    text = str(goal or "").strip()
+    orders: list[dict] = []
+    seen: set[str] = set()
+    for pat, role in _ORDER_RULES:
+        if not re.search(pat, text, re.I):
+            continue
+        tgt = next((x for x in world.agents if x is not caller and x.role == role), None)
+        if tgt is None:
+            key = role.split()[0]
+            tgt = next((x for x in world.agents if x is not caller and key in (x.role or "")), None)
+        if tgt is not None and tgt.name not in seen:
+            seen.add(tgt.name)
+            orders.append({"to": tgt.name, "title": text[:70]})
+        if len(orders) >= 4:
+            break
+    if not orders:
+        others = [x for x in world.agents if x is not caller][:2]
+        for i, x in enumerate(others):
+            orders.append({"to": x.name,
+                           "title": (text + (f" ({i + 1}파트)" if len(others) > 1 else ""))[:70]})
+    return orders
+
+
+@tool("dispatch_orders", "팀", "상사가 직원들에게 업무를 나눠 지시한다",
+      [Param("goal", "str", "직원들에게 내릴 지시 내용", True),
+       Param("to", "str", "특정 직원에게만 지시할 때 이름", False)],
+      triggers=(r"(?P<goal>.+?)\s*(?:지시|명령|시키|맡겨|나눠)",),
+      usage="로그인 API 고치고 화면도 고쳐줘. 테스트랑 배포도 해", native=True)
+def t_dispatch_orders(w: World, a, goal="", to="", **_):
+    text = str(goal or "").strip()
+    if not text:
+        return ToolResult(False, "지시할 내용이 없어요.")
+    if to:
+        orders = [{"to": to, "title": text[:70]}]
+    else:
+        orders = split_goal(w, a, text)
+    done: list[str] = []
+    for o in orders[:6]:
+        tgt = _ag(w, o["to"], None)
+        if tgt is None or tgt is a:
+            continue
+        title = str(o.get("title") or text)[:70]
+        item = {"id": w._task_no, "title": title, "priority": "높음",
+                "owner": tgt.name, "done": False, "by": a.name, "kind": "지시"}
+        w._task_no += 1
+        w.tasks.append(item)
+        try:
+            tgt.assign_task(item)
+            tgt.paused = False
+        except Exception:                                      # noqa: BLE001
+            tgt.state = "work"
+        _say(tgt, f"상사 지시: {title}", 7)
+        done.append(f"{tgt.name}({tgt.role}) ← #{item['id']} {title}")
+    if not done:
+        return ToolResult(False, "지시할 직원을 찾지 못했어요.")
+    _say(a, f"지시 완료! {len(done)}명에게 맡겼어요.", 7)
+    w.notify(f"{a.name} 지시 → {len(done)}명", 5)
+    return ToolResult(True, "상사 지시: " + " / ".join(done), {"orders": done})
+
+
+def auto_dispatch_args(world: World, caller, text: str) -> dict | None:
+    """상사에게 말하면 항상 직원 지시로 이어진다."""
+    if not is_boss(caller):
+        return None
+    if not str(text or "").strip():
+        return None
+    return {"goal": str(text).strip()[:200]}

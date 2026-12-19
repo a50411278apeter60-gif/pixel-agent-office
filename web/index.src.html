@@ -182,6 +182,10 @@
     color:var(--cream);font-size:12px;padding:7px 13px;border-radius:999px;z-index:60;opacity:0;
     transition:opacity .25s;pointer-events:none;}
   .toast.show{opacity:1;}
+#att .att{display:inline-flex;align-items:center;gap:6px;background:#232a38;border:1px solid #3a455c;
+  color:#c8d6e6;font-size:11px;padding:4px 8px;border-radius:8px;max-width:220px;overflow:hidden}
+#att .att b{cursor:pointer;color:#ff8a8a;font-weight:700}
+#att .att img{width:22px;height:22px;object-fit:cover;border-radius:4px}
 </style>
 </head>
 <body>
@@ -230,8 +234,12 @@
     <button class="x" id="cX">✕</button>
   </header>
   <div id="log"></div>
+  <div id="att" style="display:none;gap:6px;flex-wrap:wrap;padding:6px 10px 0"></div>
   <div id="bar">
-    <input id="inp" type="text" autocomplete="off" placeholder="여기에 입력..." maxlength="300" />
+    <button id="clip" title="파일 첨부 (이미지·텍스트)" style="padding:0 10px">📎</button>
+    <input id="fileIn" type="file" multiple hidden
+      accept="image/*,.txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.css,.yml,.yaml" />
+    <input id="inp" type="text" autocomplete="off" placeholder="여기에 입력... (파일은 📎)" maxlength="300" />
     <button id="send">전송</button>
   </div>
 </div>
@@ -383,8 +391,10 @@ const ROLES=[
   ['고객지원','사용자의 말을 끝까지 듣는다'],
   ['리서처','근거 자료를 찾아 인용한다'],
   ['영업','고객의 문제를 먼저 묻는다'],
-  ['사운드 디자이너','소리의 결로 분위기를 만든다']
+  ['사운드 디자이너','소리의 결로 분위기를 만든다'],
+  ['상사(팀장)','지시하고 조율하는 걸 좋아한다. 팀원에게 일을 나눠 맡긴다']
 ];
+const BOSS_ROLE = 18;
 const CHATTER=['커피 한 잔 하러 갈까요? ☕','빌드 초록불! ✅','이 티켓 누가 잡았죠?','회의 3시에 시작해요.',
   '모니터가 또 멈췄어요...','오늘 배포는 제가 할게요.','점심 뭐 먹을까요?','슬랙 알림이 폭발 중이에요 😅',
   'PR 리뷰 부탁드려요!','커피가 3잔째예요.'];
@@ -396,7 +406,8 @@ const DEFAULT_LOOKS=[
   {name:'지호',role:2,skin:2,hair:4,shirt:2,acc:2,hair_style:4,outfit:1},
   {name:'하늘',role:3,skin:3,hair:5,shirt:3,acc:0,hair_style:1,outfit:3},
   {name:'도윤',role:4,skin:0,hair:2,shirt:4,acc:5,hair_style:5,outfit:0},
-  {name:'유나',role:5,skin:1,hair:3,shirt:5,acc:3,hair_style:3,outfit:2}
+  {name:'유나',role:5,skin:1,hair:3,shirt:5,acc:3,hair_style:3,outfit:2},
+  {name:'정우',role:18,skin:2,hair:0,shirt:7,acc:1,hair_style:0,outfit:3}
 ];
 
 /* ----------------------------- 저장 -----------------------------
@@ -450,7 +461,7 @@ try { SAVED_STATE = storeGet('state'); } catch(e) { SAVED_STATE = null; }
 
 function loadLooks(){
   const saved = storeGet('looks') || {};
-  return DEFAULT_LOOKS.slice(0,6).map((d,i)=>({...d, ...(saved[i]||{})}));
+  return DEFAULT_LOOKS.map((d,i)=>({...d, ...(saved[i]||{})}));
 }
 function saveLooks(){ storeSet('looks', agents.map(a=>a.look)); }
 
@@ -515,6 +526,16 @@ function loadOfficeState(){
 }
 
 /* 저장된 직원 명단 복원 (추가한 직원까지) */
+function ensureBoss(){
+  try{
+    if(agents.some(a=>isBoss(a))) return 0;
+    const lk={...DEFAULT_LOOKS[DEFAULT_LOOKS.length-1], name:'정우', role:BOSS_ROLE};
+    const a=new Agent(agents.length, lk, (typeof desks!=='undefined'&&desks.length)?desks[agents.length%desks.length]:null);
+    agents.push(a);
+    return 1;
+  }catch(e){ return 0; }
+}
+
 function restoreAgents(){
   const d = storeGet('agents'); if(!d || !Array.isArray(d.agents) || !d.agents.length) return 0;
   const rows = d.agents;
@@ -537,6 +558,7 @@ function restoreAgents(){
       if(r.direction) a.direction = r.direction;
     }catch(e){}
   });
+  ensureBoss();
   return agents.length;
 }
 
@@ -1190,7 +1212,7 @@ function drawWorld(t){
 
 /* ----------------------------- 상태 ----------------------------- */
 const looks=loadLooks();
-const agents=desks.slice(0,5).map((d,i)=>new Agent(i,looks[i],d));
+const agents=looks.map((lk,i)=>new Agent(i,lk,desks[i]||null));
 let selected=0, chatOpen=false, t=0, chatterT=8, last=performance.now();
 /* 저장된 대화/업무 되살리기 (앱을 나갔다 와도 유지) */
 try{ loadChats(); restoreAgents(); }catch(e){}
@@ -1315,7 +1337,25 @@ function renderLog(){
   log.innerHTML='';
   if(!a.history.length) addMsg('sys',`${a.name}에게 말을 걸어보세요. 무료 AI가 답합니다.`);
   a.history.forEach(m=>{
-    if(m.role==='tool') addMsg('tool','▸ '+m.content);
+    if(m.att && m.att.length){
+      const box=document.createElement('div');
+      box.className='msg '+(m.role==='user'?'me':'them');
+      m.att.forEach(f=>{
+        if(f.kind==='image'){
+          const im=document.createElement('img');
+          im.src=f.dataUrl; im.alt=f.name;
+          im.style.cssText='max-width:180px;border-radius:8px;display:block;margin-bottom:4px';
+          box.appendChild(im);
+        }else{
+          const d=document.createElement('div');
+          d.style.cssText='font-size:11px;color:#9fb0c6;margin-bottom:4px';
+          d.textContent='📄 '+f.name;
+          box.appendChild(d);
+        }
+      });
+      if(m.content) box.appendChild(document.createTextNode(m.content));
+      log.appendChild(box);
+    } else if(m.role==='tool') addMsg('tool','▸ '+m.content);
     else addMsg(m.role==='user'?'me':'them',m.content);
   });
   if(a.thinking){
@@ -1339,11 +1379,22 @@ const SYSTEM=`너는 픽셀 아트 오피스 게임 'Pixel Agent Office'에 사�
 - 사무실, 커피, 회의, 모니터 같은 사무실 소재를 자연스럽게 섞는다.
 - 코드블록/목록/마크다운 문법 없이 그냥 대화체로.`;
 
-function buildMessages(a){
-  const msgs=[{role:'system',content:`${SYSTEM}
+function isBoss(a){ return a && (a.look && a.look.role===BOSS_ROLE || /상사|팀장|매니저/.test(a.role||'')); }
+const BOSS_SYSTEM=`너는 픽셀 오피스의 상사(팀장)다.
+- 사용자의 지시를 받으면 먼저 dispatch_orders 도구로 직원들에게 일을 나눠 지시한다.
+- 각 직원의 직업에 맞게 나눈다: 백엔드→백엔드 엔지니어, UI→프론트엔드 엔지니어, 테스트→QA, 배포→DevOps,
+  데이터→데이터 분석가, 모바일→모바일 개발자, 문서→테크니컬 라이터, 디자인→디자이너, 보안→보안 엔지니어.
+- 지시한 뒤에는 "누구에게 무엇을 맡겼는지" 2~3문장으로 보고한다. 친근한 존댓말.`;
+
+function buildMessages(a,att){
+  const head = isBoss(a) ? `${SYSTEM}\n${BOSS_SYSTEM}` : SYSTEM;
+  const msgs=[{role:'system',content:`${head}
 너의 이름은 ${a.name}, 직책은 ${a.role}이다. 성격: ${a.persona}. 지금 상태: ${a.stateLabel()}.`}];
   a.history.slice(-8).forEach(m=>msgs.push({role:m.role==='user'?'user':'assistant',content:m.content}));
-  return msgs;
+  try{
+    const cfg=loadAI();
+    return withAttachments(msgs, att, cfg.provider||'embedded');
+  }catch(e){ return msgs; }
 }
 const OFFLINE=['확인했어요!','그거 제가 처리할게요.','지금 오프라인 모드라 짧게 답할게요.','좋은 질문이에요. 하나씩 해봐요.'];
 function offlineReply(txt){
@@ -1354,14 +1405,36 @@ function offlineReply(txt){
 async function postJSON(url,body,headers){
   const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',...(headers||{})},
     body:JSON.stringify(body)});
-  if(!r.ok) throw new Error('HTTP '+r.status);
+  if(!r.ok){
+    let t='';
+    try{ t=(await r.text()).slice(0,300); }catch(e){}
+    throw new Error('HTTP '+r.status+(t?' · '+t:''));
+  }
   return r.json();
+}
+function contentOf(d){
+  try{
+    const m=d.choices[0].message;
+    let c=m.content;
+    if(Array.isArray(c)) c=c.map(x=>x&&x.text?x.text:'').join('');
+    c=(c||'').trim();
+    return c||null;
+  }catch(e){ return null; }
 }
 async function openaiChat(base,model,msgs,key,extra){
   const h=key?{Authorization:'Bearer '+key}:{};
-  const d=await postJSON(base.replace(/\/$/,'')+'/v1/chat/completions',
-    {model,messages:msgs,temperature:.85,max_tokens:260,stream:false},{...h,...(extra||{})});
-  return (d?.choices?.[0]?.message?.content||'').trim();
+  const url=base.replace(/\/$/,'')+'/v1/chat/completions';
+  const send=async m=>contentOf(await postJSON(url,
+    {model:m,messages:msgs,temperature:.85,max_tokens:320,stream:false},{...h,...(extra||{})}));
+  try{
+    return await send(model);
+  }catch(e){
+    /* OpenRouter 무료 모델이 바뀌면 404/400 → 자동 라우터로 재시도 */
+    if(url.includes('openrouter') && model!=='openrouter/auto'){
+      try{ return await send('openrouter/auto'); }catch(e2){ throw e; }
+    }
+    throw e;
+  }
 }
 let ollamaModels=[];
 async function detectOllama(base){
@@ -1686,6 +1759,7 @@ async function askAI(msgs,userText){
 
   let order=['ollama','lmstudio','llamacpp','groq','gemini','openrouter'];
   if(prov!=='embedded'&&prov!=='auto') order=prov==='offline'?[]:[prov];
+  const errs=[];
 
   for(const p of order){
     try{
@@ -1723,30 +1797,106 @@ async function askAI(msgs,userText){
         if(txt) return {text:txt,src:'gemini · '+model};
       } else if(p==='openrouter'){
         if(!cfg.key) continue;
-        const model=cfg.model||'meta-llama/llama-3.3-70b-instruct:free';
+        const model=cfg.model||'openrouter/auto';
         const txt=await openaiChat('https://openrouter.ai/api',model,msgs,cfg.key,
           {'HTTP-Referer':'https://base44.com','X-Title':'Pixel Agent Office'});
         if(txt) return {text:txt,src:'openrouter'};
       }
-    }catch(e){}
+    }catch(e){ errs.push(p+': '+((e&&e.message)?e.message:e)); }
+  }
+  /* 직접 고른 백엔드가 실패하면 오프라인으로 조용히 바꾸지 않고 원인을 보여준다 */
+  if(prov!=='embedded'&&prov!=='auto'&&prov!=='offline'&&errs.length){
+    return {text:`${prov} 연결은 됐지만 답을 받지 못했어요. 원인: ${errs.join(' / ')}`,src:'error'};
   }
   return {text:offlineReply(userText),src:'offline'};
+}
+
+/* ---------------------------- 파일 첨부 ---------------------------- */
+let ATT=[];                                  /* {kind:'image'|'text', name, dataUrl?, text?} */
+const ATT_MAX_IMG = 3, ATT_MAX_TEXT = 12000;
+
+function attChips(){
+  const box=$('att'); if(!box) return;
+  box.innerHTML='';
+  ATT.forEach((f,i)=>{
+    const c=document.createElement('span');
+    c.className='att';
+    c.innerHTML=(f.kind==='image'?'🖼 ':'📄 ')+f.name+' <b>✕</b>';
+    c.querySelector('b').onclick=()=>{ ATT.splice(i,1); attChips(); };
+    box.appendChild(c);
+  });
+  box.style.display=ATT.length?'flex':'none';
+}
+
+function shrinkImage(file){
+  return new Promise((res)=>{
+    const img=new Image();
+    const fr=new FileReader();
+    fr.onload=()=>{ img.src=fr.result; };
+    fr.onerror=()=>res(null);
+    img.onload=()=>{
+      const max=1024, sc=Math.min(1, max/Math.max(img.width,img.height));
+      const cv=document.createElement('canvas');
+      cv.width=Math.round(img.width*sc); cv.height=Math.round(img.height*sc);
+      cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+      res(cv.toDataURL('image/jpeg',0.82));
+    };
+    img.onerror=()=>res(null);
+    fr.readAsDataURL(file);
+  });
+}
+
+async function addFiles(list){
+  for(const f of Array.from(list||[])){
+    try{
+      if(f.type.startsWith('image/')){
+        if(ATT.filter(a=>a.kind==='image').length>=ATT_MAX_IMG){ toast('이미지는 최대 '+ATT_MAX_IMG+'장'); continue; }
+        const d=await shrinkImage(f);
+        if(d) ATT.push({kind:'image',name:f.name,dataUrl:d});
+      }else{
+        const txt=await f.text();
+        ATT.push({kind:'text',name:f.name,text:String(txt).slice(0,ATT_MAX_TEXT)});
+      }
+    }catch(e){ toast('첨부 실패: '+f.name); }
+  }
+  attChips();
+}
+
+/* 이미지/텍스트 첨부를 AI 메시지 형식으로 바꾼다 */
+function withAttachments(msgs, att, provider){
+  if(!att || !att.length) return msgs;
+  const imgs=att.filter(a=>a.kind==='image'), texts=att.filter(a=>a.kind==='text');
+  let extra='';
+  texts.forEach(t=>{ extra+=`\n\n[첨부 파일: ${t.name}]\n${t.text}`; });
+  const last=msgs[msgs.length-1];
+  if(!last) return msgs;
+  const vision=['openrouter','gemini','groq','auto'].includes(provider);
+  if(imgs.length && vision){
+    const parts=[{type:'text',text:String(last.content||'')+extra}];
+    imgs.forEach(im=>parts.push({type:'image_url',image_url:{url:im.dataUrl}}));
+    msgs[msgs.length-1]={role:last.role,content:parts};
+  }else if(extra){
+    msgs[msgs.length-1]={role:last.role,content:String(last.content||'')+extra};
+  }
+  return msgs;
 }
 
 async function send(){
   const a=agents[selected];
   const txt=$('inp').value.trim();
-  if(!txt||a.thinking) return;
+  if((!txt&&!ATT.length)||a.thinking) return;
   $('inp').value=''; $('send').disabled=true;
-  a.history.push({role:'user',content:txt});
+  const att=ATT.slice(); ATT=[]; attChips();
+  const label=txt||(att.length?`(첨부 ${att.length}개)`:'');
+  a.history.push({role:'user',content:label,att});
   a.thinking=true; renderLog();
   let text='', src='offline';
   try{
-    const turn=await runToolsTurn(a,txt);
+    const turn=await runToolsTurn(a,label,att);
     text=turn.reply; src=turn.src;
     (turn.calls||[]).forEach(c=>a.history.push({role:'tool',content:`${c.tool} → ${c.ok?'성공':'실패'}: ${c.msg}`}));
   }catch(e){
-    const r=await askAI(buildMessages(a),txt);
+    const r=await askAI(buildMessages(a,att),label);
     text=r.text; src=r.src;
   }
   a.thinking=false; $('send').disabled=false;
@@ -1757,6 +1907,8 @@ async function send(){
   if(chatOpen&&agents[selected]===a) renderLog(); else a.unread=true;
 }
 $('send').onclick=send;
+$('clip').onclick=()=>$('fileIn').click();
+$('fileIn').onchange=e=>{ addFiles(e.target.files); e.target.value=''; };
 $('inp').addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); send(); } });
 
 /* --------------------------- 캐릭터 꾸미기 --------------------------- */
@@ -1824,7 +1976,7 @@ function openCustom(i){
 }
 $('cName').addEventListener('input',e=>{ agents[selected].name=e.target.value; saveLooks(); refreshCustom(); });
 $('cRole').addEventListener('change',e=>{ agents[selected].look.role=+e.target.value; saveLooks(); refreshCustom(); });
-$('cReset').onclick=()=>{ agents[selected].look={...DEFAULT_LOOKS[selected%6]}; saveLooks(); refreshCustom(); };
+$('cReset').onclick=()=>{ agents[selected].look={...DEFAULT_LOOKS[selected%DEFAULT_LOOKS.length]}; saveLooks(); refreshCustom(); };
 $('cDone').onclick=()=>$('mCustom').classList.remove('show');
 $('cClose').onclick=()=>$('mCustom').classList.remove('show');
 $('btnCustom').onclick=()=>openCustom(selected);
