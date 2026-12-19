@@ -163,7 +163,11 @@ const RUN = {
   complete_task(a, x) {
     const t = findTask(x.task);
     if (!t) return { ok: false, msg: '완료할 할 일이 없어요.' };
-    t.done = true; a.say(`'${t.title}' 완료! ✅`);
+    const lastReply = (a.history || []).filter(m => m.role === 'assistant').slice(-1)[0];
+    t.done = true; t.doneAt = nowHM();
+    t.result = String(x.result || (lastReply && lastReply.content) || '완료 처리됨').slice(0, 400);
+    a.say(`'${t.title}' 완료! ✅`);
+    try { if (typeof notifyWork === 'function') notifyWork(t, a); } catch (e) {}
     return { ok: true, msg: `할 일 #${t.id} '${t.title}' 완료 처리했어요.` };
   },
   assign_task(a, x) {

@@ -231,6 +231,7 @@
   <button id="btnTools">도구 50</button>
   <button id="btnCustom">꾸미기</button>
   <button id="btnAI">AI 설정</button>
+  <button id="btnDash">📊 대시보드</button>
 </div>
 
 <div id="chat">
@@ -247,6 +248,21 @@
       accept="image/*,.txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.css,.yml,.yaml" />
     <input id="inp" type="text" autocomplete="off" placeholder="여기에 입력... (파일은 📎)" maxlength="300" />
     <button id="send">전송</button>
+  </div>
+</div>
+
+<!-- AI 코딩 상태 대시보드 -->
+<div class="modal" id="mDash">
+  <div class="card" style="width:min(760px,94vw)">
+    <header style="display:flex;align-items:center;gap:8px">
+      <b>AI 코딩 상태 대시보드</b>
+      <span id="dashSum" class="sub" style="margin-left:auto;font-size:11px;color:#8fa2ba"></span>
+      <button id="dashNotify" style="font-size:11px;padding:4px 8px">🔔 알림 켜기</button>
+      <button class="x" id="dashX">✕</button>
+    </header>
+    <div id="dashGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;
+      max-height:60vh;overflow:auto;padding:4px"></div>
+    <div class="note" style="margin-top:8px">2초마다 자동 갱신 · 상태: 작업/집중/휴식 · 진행 업무와 마지막 응답 시각</div>
   </div>
 </div>
 
@@ -2067,6 +2083,100 @@ function refreshPaths(){
 setTimeout(refreshPaths, 600);
 document.addEventListener('click', e=>{ if(e.target && e.target.id==='btnAI') setTimeout(refreshPaths,120); }, true);
 
+/* ------------------- AI 코딩 상태 대시보드 ------------------- */
+const DASH_LABEL={work:'코딩 중',chat:'대화 중',rest:'휴식',idle:'대기',meet:'회의',coffee:'커피'};
+let DASH_DONE_SEEN=new Set();
+
+/* 작업 완료 알림: 화면 토스트 + (허용 시) 브라우저 알림 */
+function notifyWork(t, agent){
+  const who=agent?agent.name:(t.owner||'직원');
+  toast(`✅ ${who}: ${t.title}`);
+  try{
+    if('Notification' in window && Notification.permission==='granted'){
+      new Notification('작업 완료 · '+who, {body:t.title+'\n'+(t.result||'').slice(0,90), tag:'pao-'+t.id});
+    }
+  }catch(e){}
+  try{ if($('mDash').classList.contains('show')) dashRender(); }catch(e){}
+}
+
+async function askNotify(){
+  try{
+    if(!('Notification' in window)) { toast('이 브라우저는 알림을 지원하지 않아요. 화면 토스트로 알려드릴게요.'); return; }
+    const p=await Notification.requestPermission();
+    toast(p==='granted'?'알림을 켰습니다':'알림 권한이 없어 화면 토스트로 알려드릴게요');
+  }catch(e){}
+}
+let dashTimer=null;
+
+function dashRow(a){
+  const open=(WORLD.tasks||[]).filter(t=>t.owner===a.name && !t.done);
+  const done=(WORLD.tasks||[]).filter(t=>t.owner===a.name && t.done);
+  const cur=open[0]?open[0].title:'—';
+  const last=[...(a.history||[])].reverse().find(m=>m.role==='assistant');
+  const lastT=last&&last.at?new Date(last.at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'}):'—';
+  const st=a.state==='work'?'work':(a.state==='chat'?'chat':(a.state==='rest'?'rest':'idle'));
+  const pct=open.length?Math.round(100*Math.max(0,Math.min(1,(a.timer||0)/9))):(done.length?100:0);
+  const myLogs=(WORLD.log||[]).filter(c=>c.agent===a.name);
+  const lastTool=myLogs.length?(`${myLogs[myLogs.length-1].tool}${myLogs[myLogs.length-1].ok?'':'⚠'}`):'—';
+  return {name:a.name, role:a.role, state:st, cur, open:open.length, done:done.length, lastT,
+          thinking:!!a.thinking, pct, tools:myLogs.length, lastTool};
+}
+
+function dashRender(){
+  const grid=$('dashGrid'); if(!grid) return;
+  const rows=agents.map(dashRow);
+  const coding=rows.filter(r=>r.state==='work').length;
+  const totalOpen=rows.reduce((n,r)=>n+r.open,0);
+  const totalDone=rows.reduce((n,r)=>n+r.done,0);
+  const c=loadAI();
+  const logs=(WORLD.log||[]).slice(-200);
+  $('dashSum').textContent=`${agents.length}명 · 코딩 ${coding}명 · 진행 ${totalOpen} · 완료 ${totalDone} · 도구 ${logs.length}회 · AI ${c.provider||'embedded'}`;
+  grid.innerHTML=rows.map(r=>{
+    const col=r.state==='work'?'#5ee08a':(r.state==='chat'?'#6cc6ff':(r.state==='rest'?'#ffd166':'#9fb0c6'));
+    return `<div style="background:#1b2333;border:1px solid #2f3b52;border-radius:10px;padding:10px">
+      <div style="display:flex;align-items:center;gap:6px">
+        <b style="font-size:13px">${r.name}</b>
+        <span style="font-size:10px;color:#8fa2ba">${r.role}</span>
+        <span style="margin-left:auto;font-size:10px;color:${col};font-weight:700">${DASH_LABEL[r.state]||r.state}</span>
+      </div>
+      <div style="font-size:11px;color:#c8d6e6;margin:6px 0 4px;min-height:26px">${r.cur.length>46?r.cur.slice(0,46)+'…':r.cur}</div>
+      <div style="height:5px;background:#26314a;border-radius:3px;overflow:hidden">
+        <div style="height:5px;width:${r.pct}%;background:${col}"></div></div>
+      <div style="display:flex;gap:8px;font-size:10px;color:#8fa2ba;margin-top:6px">
+        <span>진행 ${r.open}</span><span>완료 ${r.done}</span>
+        <span style="margin-left:auto">${r.thinking?'응답 생성 중…':'마지막 '+r.lastT}</span>
+      </div>
+      <div style="font-size:10px;color:#8fa2ba;margin-top:4px;border-top:1px solid #26314a;padding-top:4px">
+        🛠 ${r.tools}회 · 최근 ${r.lastTool}</div></div>`;
+  }).join('') + (function(){
+    const doneList=(WORLD.tasks||[]).filter(t=>t.done).slice(-8).reverse();
+    const rows2=doneList.map(t=>`<div style="background:#16202f;border:1px solid #2b3a52;border-radius:8px;padding:8px">
+        <div style="font-size:11px;color:#5ee08a;font-weight:700">✅ ${t.owner} · ${t.title}</div>
+        <div style="font-size:10px;color:#a9bad0;margin-top:3px">${(t.result||'결과 없음').slice(0,160)}</div>
+        <div style="font-size:9px;color:#6f8098;margin-top:3px">${t.doneAt||''}</div></div>`).join('');
+    const tools=(WORLD.log||[]).slice(-6).reverse().map(c=>
+      `<div style="font-size:10px;color:${c.ok?'#9fd8b4':'#ff9a9a'}">${c.at||''} · ${c.agent} · ${c.tool} → ${String(c.msg||'').slice(0,50)}</div>`).join('');
+    return `<div style="grid-column:1/-1;margin-top:6px">
+      <div style="font-size:12px;color:#c8d6e6;font-weight:700;margin:4px 0">완료된 작업 결과</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px">
+        ${rows2||'<div style="font-size:11px;color:#8fa2ba">아직 완료된 작업이 없어요.</div>'}</div>
+      <div style="font-size:12px;color:#c8d6e6;font-weight:700;margin:10px 0 4px">최근 도구 사용</div>
+      <div style="background:#141c29;border:1px solid #26314a;border-radius:8px;padding:8px;max-height:110px;overflow:auto">
+        ${tools||'<div style="font-size:11px;color:#8fa2ba">아직 도구 사용 기록이 없어요.</div>'}</div>
+    </div>`;
+  })();
+}
+
+function dashOpen(){
+  $('mDash').classList.add('show');
+  dashRender();
+  if(dashTimer) clearInterval(dashTimer);
+  dashTimer=setInterval(()=>{ if($('mDash').classList.contains('show')) dashRender(); else {clearInterval(dashTimer); dashTimer=null;} }, 2000);
+}
+$('btnDash').onclick=dashOpen;
+$('dashNotify').onclick=askNotify;
+$('dashX').onclick=()=>{ $('mDash').classList.remove('show'); if(dashTimer){clearInterval(dashTimer); dashTimer=null;} };
+
 /* ----------------------------- AI 설정 ----------------------------- */
 function openAI(){
   const c=loadAI();
@@ -2406,7 +2516,11 @@ const RUN = {
   complete_task(a, x) {
     const t = findTask(x.task);
     if (!t) return { ok: false, msg: '완료할 할 일이 없어요.' };
-    t.done = true; a.say(`'${t.title}' 완료! ✅`);
+    const lastReply = (a.history || []).filter(m => m.role === 'assistant').slice(-1)[0];
+    t.done = true; t.doneAt = nowHM();
+    t.result = String(x.result || (lastReply && lastReply.content) || '완료 처리됨').slice(0, 400);
+    a.say(`'${t.title}' 완료! ✅`);
+    try { if (typeof notifyWork === 'function') notifyWork(t, a); } catch (e) {}
     return { ok: true, msg: `할 일 #${t.id} '${t.title}' 완료 처리했어요.` };
   },
   assign_task(a, x) {
