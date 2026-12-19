@@ -289,6 +289,9 @@ class World:
             self.log.append(c)
             return c
         clean = {}
+        if not tl.params:
+            # 파라미터 선언이 없는 도구(예: dispatch_orders)는 받은 인자를 그대로 넘긴다
+            clean = dict(args or {})
         for p in tl.params:
             v = args.get(p.name, None)
             if v is None or (isinstance(v, str) and not v.strip()):

@@ -708,10 +708,52 @@ function splitGoal(caller, goal) {
   }
   // 2) 아무도 못 찾으면 가장 한가한 직원 2명에게
   if (!parts.length) {
-    const idle = agents.filter(x => x !== caller).slice(0, 2);
-    idle.forEach((x, i) => push(x.name, idle.length > 1 ? `${text} (${i + 1}파트)` : text));
+    /* 키워드가 없으면 실제 개발 직군 3명에게 역할별 파트로 나눠 배정 */
+    const prefer = ['백엔드 엔지니어', '프론트엔드 엔지니어', 'QA 엔지니어', '디자이너', 'DevOps', '모바일 개발자'];
+    let pool = prefer.map(r => agents.find(x => x.role === r && x !== caller)).filter(Boolean);
+    if (!pool.length) pool = agents.filter(x => x !== caller).slice(0, 2);
+    pool.slice(0, 3).forEach(x => push(x.name, `${text} · ${x.role} 파트`));
   }
   return parts;
+}
+
+const ROLE_SPEC = {
+  '백엔드 엔지니어': ['요구사항을 API 계약(경로·메서드·요청/응답 스키마)으로 정리', 'DB 스키마와 마이그레이션 작성', '핵심 로직 구현(검증·에러 처리 포함)', '로그·모니터링 포인트 추가', '단위 테스트와 curl 예시로 검증'],
+  '프론트엔드 엔지니어': ['화면 흐름(와이어프레임)과 상태 정의', '컴포넌트 구조와 스타일 작성', 'API 연동과 로딩·에러·빈 상태 처리', '반응형/모바일 레이아웃 점검', '접근성(키보드·라벨) 확인'],
+  'QA 엔지니어': ['핵심 시나리오와 경계값 목록 작성', '수동 테스트 케이스 실행', '버그 재현 절차와 로그 정리', '회귀 테스트 체크리스트 갱신', '릴리스 판정 의견 작성'],
+  'DevOps': ['빌드·배포 스크립트 점검', '환경 변수와 시크릿 분리 확인', '헬스체크와 롤백 절차 문서화', '로그 수집·알림 설정', '배포 후 스모크 테스트'],
+  '데이터 분석가': ['필요 지표와 데이터 소스 정의', '쿼리 작성 및 데이터 정합성 확인', '대시보드/리포트 형태로 정리', '인사이트 3줄 요약', '재현 가능한 스크립트 저장'],
+  'PM': ['요구사항을 작업 단위로 분해', '우선순위와 일정 정리', '담당자별 인수인계 문서 작성', '리스크와 의존성 정리', '진행 상황 추적 항목 정의'],
+  '디자이너': ['레퍼런스 수집과 무드 정리', '레이아웃 시안 작성', '컬러·타이포 토큰 정의', '컴포넌트 상태(기본/호버/비활성) 정의', '개발 인수인계 노트 작성'],
+  '모바일 개발자': ['화면 구조와 네비게이션 설계', 'API 연동과 캐시 처리', '권한·파일 접근 처리', '오프라인/에러 상태 처리', '실기기 테스트'],
+  '보안 엔지니어': ['입력 검증·인증 흐름 점검', '민감정보 저장·전송 확인', '취약점 후보 목록화', '완화 조치 적용', '점검 결과 보고'],
+  '테크니컬 라이터': ['대상 독자와 목차 정의', '사용 흐름 단계별 작성', '예제 코드·스크린샷 추가', '용어 통일 검토', '리뷰 반영'],
+  '마케터': ['타깃과 메시지 정의', '채널별 카피 초안', '랜딩 문구·CTA 정리', '측정 지표 설정', 'A/B 테스트안 제안'],
+  'ML 엔지니어': ['데이터 준비와 전처리', '모델 선택과 학습 설정', '평가 지표와 검증', '추론 경로 최적화', '결과 리포트'],
+  '상사(팀장)': ['목표를 작업 단위로 쪼개기', '담당자 배정과 우선순위', '마일스톤과 보고 시점 정의', '리스크 점검', '결과 취합·보고']
+};
+function deliverableFor(role){
+  const map={'백엔드 엔지니어':'API 코드 + 스키마/마이그레이션 + 테스트','프론트엔드 엔지니어':'화면 컴포넌트 코드 + 스타일 + 동작 확인 캡처','QA 엔지니어':'테스트 케이스 목록 + 버그 리포트','DevOps':'배포 스크립트/체크리스트 + 스모크 테스트 결과','데이터 분석가':'쿼리/스크립트 + 지표 요약','PM':'작업 분해표 + 일정표','디자이너':'시안 + 디자인 토큰','모바일 개발자':'앱 화면 코드 + 실기기 테스트 결과','보안 엔지니어':'점검 리포트 + 완화 패치','테크니컬 라이터':'문서 초안','마케터':'카피 세트 + 지표안','ML 엔지니어':'학습/평가 스크립트 + 결과','상사(팀장)':'배정표 + 진행 보고'};
+  return map[role]||'코드/문서 산출물 + 검증 결과';
+}
+function criteriaFor(role){
+  const map={'백엔드 엔지니어':'요청/응답 스키마대로 동작하고 에러 케이스가 처리됨','프론트엔드 엔지니어':'주요 화면이 데이터와 함께 렌더되고 로딩/에러 상태가 보임','QA 엔지니어':'핵심 시나리오 통과/실패가 표로 정리됨','DevOps':'배포 후 헬스체크 통과','데이터 분석가':'지표 수치가 원본과 일치','PM':'모든 작업에 담당·기한이 있음','디자이너':'시안과 토큰이 개발에 그대로 적용 가능','모바일 개발자':'실기기에서 크래시 없이 동작','보안 엔지니어':'치명 취약점 0건 또는 완화 완료','테크니컬 라이터':'따라 하면 재현되는 문서','마케터':'채널별 카피 확정','ML 엔지니어':'검증 지표 개선 확인','상사(팀장)':'배정 결과와 진행 상황 보고 완료'};
+  return map[role]||'동작 확인과 결과 보고 완료';
+}
+/* 아주 상세한 배정 지시서 생성 */
+function detailSpec(goal, role, name, title){
+  const steps=(ROLE_SPEC[role]||['요구사항 정리','설계','구현','검증','보고']);
+  const lines=[
+    `[업무 지시서 #${WORLD.taskNo||0}] ${title}`,
+    `• 목표: ${goal}`,
+    `• 담당: ${name} (${role})`,
+    `• 세부 작업:`,
+    ...steps.map((x,i)=>`   ${i+1}) ${x}`),
+    `• 산출물: ${deliverableFor(role)}`,
+    `• 완료 기준: ${criteriaFor(role)}`,
+    `• 보고: 끝나면 결과 요약·변경 파일·실행 명령을 complete_task로 보고`
+  ];
+  return lines.join('\n');
 }
 
 RUN.dispatch_orders = (a, x) => {
@@ -723,10 +765,13 @@ RUN.dispatch_orders = (a, x) => {
     const tgt = findAgent(o.to || o.name, null);
     if (!tgt || tgt === a) continue;
     const title = String(o.title || o.task || x.goal || '업무').slice(0, 70);
-    const item = { id: WORLD.taskNo++, title, priority: o.priority || '높음', owner: tgt.name, done: false, by: a.name, kind: '지시' };
+    const goal = String(o.desc || x.goal || title);
+    const spec = detailSpec(goal, tgt.role, tgt.name, title);
+    const item = { id: WORLD.taskNo++, title, priority: o.priority || '높음', owner: tgt.name, done: false, by: a.name, kind: '지시', desc: spec };
     WORLD.tasks.push(item);
     tgt.tasks = tgt.tasks || [];
     tgt.tasks.push(item);
+    try { tgt.history.push({ role: 'user', content: spec, at: Date.now() }); } catch (e) {}
     tgt.state = 'work'; tgt.pose = 'sit'; tgt.timer = 9; tgt.paused = false;
     tgt.say(`상사 지시: ${title}`, 7);
     done.push(`${tgt.name}(${tgt.role}) ← #${item.id} ${title}`);
@@ -783,7 +828,9 @@ function execTool(a, name, args) {
     WORLD.log.push(c); return c;
   }
   const clean = {};
-  for (const p of meta.p) {
+  const params = Array.isArray(meta.p) ? meta.p : [];
+  if (!params.length) { for (const k in (args || {})) clean[k] = args[k]; }
+  for (const p of params) {
     let v = args ? args[p[0]] : null;
     if (v == null || (typeof v === 'string' && !v.trim())) { if (p[4] != null) clean[p[0]] = p[4]; continue; }
     if (p[1] === 'int') { const n = parseInt(v, 10); clean[p[0]] = isNaN(n) ? (p[4] ?? 0) : n; }
@@ -834,6 +881,8 @@ function defaultArgs(t, a) {
 }
 
 const TOOL_RULES = `너는 픽셀 오피스에서 실제로 일하는 AI 직원이다. 아래 도구는 진짜로 실행된다.
+[필수] 어떤 답변을 하든 반드시 1개 이상의 도구를 호출한다. 도구 없이 말로만 끝내지 않는다.
+[배정] 업무를 맡길 때는 담당자마다 목표·세부 단계·산출물·완료 기준을 구체적으로 써서 지시한다.
 
 [절대 규칙]
 1) 실행·조회·배정·생성은 반드시 도구로 한다. 말로만 "했습니다"라고 하지 않는다.
@@ -1317,5 +1366,48 @@ try {
       } catch (e) {}
       return out;
     };
+  }
+} catch (e) {}
+
+/* ---------- 어떤 답변이든 최소 1개 도구를 실제로 실행하도록 보장 ---------- */
+async function ensureToolUse(a, text, reply, calls) {
+  const said = String(reply || '');
+  const logBefore = (WORLD.log || []).length;
+  const out = { reply: said, calls: (calls || []).slice() };
+  const claimed = /맡겼|맡기|배분|배정|지시|할당|분담|나눠\s*줬|전달했|전달하/.test(said);
+  const isBoss = /상사|팀장|리드|매니저|PM|기획/.test(a.role || '');
+  const wantsWork = /만들|구현|개발|수정|고쳐|추가|작성|리팩터|테스트|배포|분석|정리|기획|사이트|앱|기능|버그/.test(String(text || ''));
+  const ran = (out.calls.length > 0) || ((WORLD.log || []).length > logBefore);
+
+  if (!ran && (claimed || isBoss || wantsWork)) {
+    const r = await Promise.resolve(execTool(a, 'dispatch_orders', { goal: String(text || '') }));
+    out.calls.push(r);
+    if (r && r.ok) {
+      out.reply = (composeReply([r]) + ' ' + said).trim();
+      if (typeof toast === 'function') toast('직원들에게 실제 업무를 배정했어요');
+    } else {
+      out.reply = (said + `\n(배정 실패: ${(r && r.msg) || '대상 없음'})`).trim();
+    }
+  }
+  const ran2 = (out.calls.length > 0) || ((WORLD.log || []).length > logBefore);
+  if (!ran2) {
+    const r2 = await Promise.resolve(execTool(a, 'create_task', { title: String(text || '업무').slice(0, 60) }));
+    out.calls.push(r2);
+    if (r2 && r2.ok) out.reply = (composeReply([r2]) + ' ' + out.reply).trim();
+  }
+  return out;
+}
+window.__ensureToolUse = ensureToolUse;
+
+/* 상사/직원이 '맡겼다'고만 말하면 대화 기록에 실제 배정이 남도록 runToolsTurn도 보강 */
+try {
+  if (typeof runToolsTurn === 'function' && !runToolsTurn.__wrapped) {
+    const _rtt2 = runToolsTurn;
+    runToolsTurn = async function (a, text, att) {
+      const out = await _rtt2(a, text, att);
+      try { const fx = await ensureToolUse(a, text, out && out.reply, out && out.calls); out.reply = fx.reply; out.calls = fx.calls; } catch (e) {}
+      return out;
+    };
+    runToolsTurn.__wrapped = true;
   }
 } catch (e) {}

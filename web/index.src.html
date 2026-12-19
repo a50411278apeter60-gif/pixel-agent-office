@@ -2078,34 +2078,23 @@ async function send(){
   a.history.push({role:'user',content:label,att,at:Date.now()});
   a.act={...a.act, at:Date.now()};
   a.thinking=true; renderLog();
-  let text='', src='offline';
-  const tasksBefore=(typeof WORLD!=='undefined'&&WORLD&&WORLD.tasks)?WORLD.tasks.length:0;
+  let text='', src='offline', turnCalls=[];
   aiLog({ok:true,provider:loadAI().provider||'embedded',model:loadAI().model||'(기본)',detail:'채팅 전송: '+label.slice(0,30)});
   try{
     const turn=await runToolsTurn(a,label,att);
-    text=turn.reply; src=turn.src;
-    (turn.calls||[]).forEach(c=>a.history.push({role:'tool',content:`${c.tool} → ${c.ok?'성공':'실패'}: ${c.msg}`}));
+    text=turn.reply; src=turn.src; turnCalls=turn.calls||[];
   }catch(e){
     const r=await askAI(buildMessages(a,att),label);
     text=r.text; src=r.src;
   }
-  /* 상사가 "맡겼다"고만 말하고 실제 배정이 없으면 강제로 배정 실행 */
+  /* 무조건 도구 사용: 배정/실행이 없으면 여기서 실제로 실행한다 */
   try{
-    const said=String(text||'');
-    const claimed=/맡겼|맡기|배분|배정|지시|할당|분담|나눠\s*줬|전달했|전달하/.test(said);
-    const nowLen=(typeof WORLD!=='undefined'&&WORLD&&WORLD.tasks)?WORLD.tasks.length:tasksBefore;
-    const noNewTasks=nowLen===tasksBefore;
-    const isBoss=/상사|팀장|리드|매니저|PM|기획/.test(a.role||'');
-    const wantsWork=/만들|구현|개발|수정|고쳐|추가|작성|리팩터|테스트|배포|분석|정리|기획/.test(label);
-    if(noNewTasks&&(claimed||(isBoss&&wantsWork))){
-      const r=await execTool(a,'dispatch_orders',{goal:label});
-      a.history.push({role:'tool',content:`dispatch_orders → ${r&&r.ok?'성공':'실패'}: ${(r&&r.msg)||''}`});
-      if(r&&r.ok){
-        text=(composeReply([r])+' '+said).trim();
-        if(typeof toast==='function') toast('직원들에게 실제 업무를 배정했어요');
-      }
+    if(window.__ensureToolUse){
+      const fx=await window.__ensureToolUse(a,label,text,turnCalls);
+      text=fx.reply||text; turnCalls=fx.calls||turnCalls;
     }
   }catch(e){}
+  (turnCalls||[]).forEach(c=>a.history.push({role:'tool',content:`${c.tool} → ${c.ok?'성공':'실패'}: ${c.msg}`}));
   a.thinking=false; $('send').disabled=false;
   a.history.push({role:'assistant',content:text,at:Date.now()});
   a.act={at:Date.now(), tool:a.act.tool, busy:false, src};
