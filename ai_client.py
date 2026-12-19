@@ -22,6 +22,7 @@ Pollinations 는 사용하지 않습니다. 기본은 **내장 모델**입니다
 from __future__ import annotations
 
 import json
+import os
 import random
 import urllib.error
 import urllib.parse
@@ -42,6 +43,36 @@ def last_source() -> str:
 
 # ------------------------------------------------------------ HTTP 유틸 ----
 _last_error: str = ""
+
+
+def _log_ai(ok: bool, provider: str, model: str, detail: str) -> None:
+    """AI 요청 시도/결과를 data/ai_log.json 에 남긴다 (채팅이 실제로 요청을 보냈는지 확인용)."""
+    try:
+        import datetime
+        import paths
+        f = os.path.join(paths.DATA_DIR, "ai_log.json")
+        data = []
+        if os.path.exists(f):
+            try:
+                with open(f, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except Exception:
+                data = []
+        data.append({"t": datetime.datetime.now().strftime("%H:%M:%S"), "ok": ok,
+                     "provider": provider, "model": model, "detail": str(detail)[:200]})
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump(data[-50:], fh, ensure_ascii=False, indent=1)
+    except Exception:
+        pass
+
+
+def ai_log(limit: int = 8) -> list[dict]:
+    try:
+        import paths
+        with open(os.path.join(paths.DATA_DIR, "ai_log.json"), encoding="utf-8") as fh:
+            return json.load(fh)[-limit:][::-1]
+    except Exception:
+        return []
 
 
 def _http(url: str, data: bytes | None = None, headers: dict | None = None, timeout: float = 30) -> str:
@@ -272,6 +303,8 @@ def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) 
                 _last_source = "gemini"
         elif prov == "openrouter":
             key = (cfg.get("api_key") or "").strip()
+            if not key:
+                _log_ai(False, "openrouter", cfg.get("model") or "", "API 키가 비어 있음 — AI 설정에서 저장하세요")
             if key:
                 model = (cfg.get("model") or "").strip() or "openrouter/auto"
                 text = _openai_chat("https://openrouter.ai/api", model, messages, key, cfg["timeout"],
@@ -279,6 +312,9 @@ def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) 
                                                    "X-Title": "Pixel Agent Office"})
                 if text:
                     _last_source = f"openrouter · {model}"
+                    _log_ai(True, "openrouter", model, "요청 성공: " + text[:60])
+                else:
+                    _log_ai(False, "openrouter", model, _last_error or "응답이 비어 있음")
         if text:
             return text, _last_source
 

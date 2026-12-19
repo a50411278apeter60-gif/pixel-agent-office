@@ -186,6 +186,12 @@
   color:#c8d6e6;font-size:11px;padding:4px 8px;border-radius:8px;max-width:220px;overflow:hidden}
 #att .att b{cursor:pointer;color:#ff8a8a;font-weight:700}
 #att .att img{width:22px;height:22px;object-fit:cover;border-radius:4px}
+#aiLog{max-height:150px;overflow:auto;border:1px solid #33405a;border-radius:8px;padding:8px;margin-top:6px}
+#aiLog .row{font-size:11px;color:#c8d6e6;padding:3px 0;border-bottom:1px solid #263148}
+#aiLog .row:last-child{border-bottom:0}
+#aiLog .sub{color:#8fa2ba;font-size:10px;margin-top:2px;word-break:break-all}
+#aiLog .ok{color:#5ee08a;font-weight:700}
+#aiLog .bad{color:#ff8a8a;font-weight:700}
 </style>
 </head>
 <body>
@@ -317,6 +323,8 @@
         모바일 앱에서는 로컬 서버를 쓸 수 없으니 무료 등급 키(Groq/Gemini)를 입력하거나 오프라인 모드로 쓰세요.
       </div>
       <div id="aiStatus"></div>
+      <div class="note" style="margin-top:10px"><b>AI 요청 기록</b> — 채팅이 실제로 요청을 보냈는지 확인</div>
+      <div id="aiLog"></div>
     </div>
     <div class="foot">
       <button id="aTest">연결 테스트</button>
@@ -564,6 +572,24 @@ function restoreAgents(){
 
 const AI_DEFAULT={provider:'embedded',emb_model:'qwen2.5-0.5b',model:'',key:'',ollama:'http://127.0.0.1:11434',
   lmstudio:'http://127.0.0.1:1234',llamacpp:'http://127.0.0.1:8080'};
+/* AI 요청 로그: 어떤 백엔드로 무엇을 보냈고 결과가 어땠는지 남긴다 */
+function aiLog(entry){
+  try{
+    const list=storeGet('ailog')||[];
+    list.push({t:new Date().toLocaleTimeString('ko-KR'),...entry});
+    storeSet('ailog', list.slice(-30));
+  }catch(e){}
+}
+function aiLogList(){ try{ return (storeGet('ailog')||[]).slice(-8).reverse(); }catch(e){ return []; } }
+function renderAiLog(){
+  const box=$('aiLog'); if(!box) return;
+  const rows=aiLogList();
+  box.innerHTML = rows.length
+    ? rows.map(r=>`<div class="row"><span class="${r.ok?'ok':'bad'}">${r.ok?'OK':'실패'}</span>
+        <b>${r.provider||'?'}</b> ${r.model||''} · ${r.t}<div class="sub">${r.detail||''}</div></div>`).join('')
+    : '<div class="sub">아직 요청 기록이 없어요.</div>';
+}
+
 function loadAI(){ const c=storeGet('ai')||{}; return {...AI_DEFAULT,...c}; }
 function saveAI(c){ storeSet('ai', c); }
 
@@ -1780,7 +1806,7 @@ async function askAI(msgs,userText){
         const txt=await openaiChat(cfg.llamacpp,model,msgs,'');
         if(txt) return {text:txt,src:'llama.cpp · '+model};
       } else if(p==='groq'){
-        if(!cfg.key) continue;
+        if(!cfg.key){ aiLog({ok:false,provider:'groq',model:cfg.model||'',detail:'API 키가 비어 있음'}); continue; }
         const model=cfg.model||'llama-3.3-70b-versatile';
         const txt=await openaiChat('https://api.groq.com/openai',model,msgs,cfg.key);
         if(txt) return {text:txt,src:'groq · '+model};
@@ -1796,15 +1822,22 @@ async function askAI(msgs,userText){
         const txt=((d?.candidates?.[0]?.content?.parts)||[]).map(x=>x.text||'').join('').trim();
         if(txt) return {text:txt,src:'gemini · '+model};
       } else if(p==='openrouter'){
-        if(!cfg.key) continue;
+        if(!cfg.key){ aiLog({ok:false,provider:'openrouter',model:cfg.model||'',detail:'API 키가 비어 있음 — AI 설정에서 키를 저장하세요'}); continue; }
         const model=cfg.model||'openrouter/auto';
         const txt=await openaiChat('https://openrouter.ai/api',model,msgs,cfg.key,
           {'HTTP-Referer':'https://base44.com','X-Title':'Pixel Agent Office'});
-        if(txt) return {text:txt,src:'openrouter'};
+        if(txt){ aiLog({ok:true,provider:'openrouter',model,detail:'요청 성공 '+txt.slice(0,40)}); return {text:txt,src:'openrouter'}; }
       }
-    }catch(e){ errs.push(p+': '+((e&&e.message)?e.message:e)); }
+    }catch(e){
+      const msg=((e&&e.message)?e.message:String(e));
+      errs.push(p+': '+msg);
+      aiLog({ok:false,provider:p,model:(cfg.model||'(기본)'),detail:msg.slice(0,160)});
+    }
   }
   /* 직접 고른 백엔드가 실패하면 오프라인으로 조용히 바꾸지 않고 원인을 보여준다 */
+  if(prov!=='embedded'&&prov!=='auto'&&prov!=='offline'&&!errs.length&&!cfg.key){
+    return {text:`${prov} API 키가 저장되어 있지 않아 요청을 보내지 못했어요. AI 설정에서 키를 입력하고 '저장'을 눌러 주세요.`,src:'error'};
+  }
   if(prov!=='embedded'&&prov!=='auto'&&prov!=='offline'&&errs.length){
     return {text:`${prov} 연결은 됐지만 답을 받지 못했어요. 원인: ${errs.join(' / ')}`,src:'error'};
   }
@@ -2007,7 +2040,8 @@ function openAI(){
   embUI();
   $('aModel').value=c.model;
   $('aKey').value=c.key;
-  $('aiStatus').textContent='';
+  $('aiStatus').innerHTML=`<span class="sub">채팅 사용 설정: ${c.provider||'embedded'}${c.key?' · 키 저장됨':' · 키 없음'}</span>`;
+  renderAiLog();
   $('mAI').classList.add('show');
 }
 $('btnAI').onclick=openAI;
@@ -2025,6 +2059,8 @@ $('aTest').onclick=async()=>{
   const {text,src}=await askAI([{role:'user',content:"핑. '온라인' 이라고만 답해줘."}],'핑');
   const ok=src!=='offline';
   $('aiStatus').innerHTML=`<span class="${ok?'ok':'bad'}">${src} → ${text.slice(0,40)}</span>`;
+  if(src==='offline') aiLog({ok:false,provider:$('aProvider').value,model:$('aModel').value||'(기본)',detail:'연결 테스트가 오프라인으로 끝남: '+text.slice(0,80)});
+  renderAiLog();
   setBadge(src);
 };
 

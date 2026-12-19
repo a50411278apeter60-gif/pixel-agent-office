@@ -705,6 +705,22 @@ class AISettingsPanel:
                                         CREAM if val else DIM), (rect.x + 8, rect.y + 6))
             self.hits.append((rect, "focus", focus_id))
 
+        # ---------- AI 요청 기록 (마지막 3건) ----------
+        try:
+            import ai_client as _ac
+            rows = _ac.ai_log(3)
+        except Exception:
+            rows = []
+        ry = py + ph - 132
+        surf.blit(self.small.render("AI 요청 기록 (채팅이 실제로 요청을 보냈는지)", True, DIM), (lx, ry - 14))
+        if not rows:
+            surf.blit(self.small.render("아직 요청 기록이 없습니다", True, DIM), (lx, ry))
+        for i, r in enumerate(rows[:3]):
+            col = GREEN if r.get("ok") else RED
+            txt = f"{'OK ' if r.get('ok') else '실패'} {r.get('provider', '')} {r.get('model', '')} · {r.get('detail', '')}"
+            surf.blit(self.small.render(ellipsis(self.small, txt, fw - 10), True, col),
+                      (lx, ry + i * 13))
+
         # ---------- 상태 메시지 + 푸터 ----------
         sy = py + ph - 76
         if self.status:
