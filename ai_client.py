@@ -266,9 +266,13 @@ def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) 
             return text, _last_source
         _log_ai(False, "embedded", _last_source, "내장 모델 응답 없음: " + str(local_llm.status().get("message", ""))[:80])
         if choice == "embedded":
-            _last_source = "offline"
-            return (_offline_reply(fallback_user_text or
-                                   (messages[-1]["content"] if messages else "")), _last_source)
+            if not (cfg.get("api_key") or "").strip():
+                _last_source = "offline"
+                return (_offline_reply(fallback_user_text or
+                                       (messages[-1]["content"] if messages else ""))
+                        + "\n\n(내장 모델이 준비되지 않았고 API 키도 없어 오프라인으로 답했어요.)",
+                        _last_source)
+            _log_ai(True, "embedded", _last_source, "키가 있어 클라우드로 재시도")
 
     # 2) 고급: 사용자가 명시적으로 고른 백엔드
     order = ["ollama", "lmstudio", "llamacpp", "groq", "gemini", "openrouter"]

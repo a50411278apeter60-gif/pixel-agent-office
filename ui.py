@@ -608,6 +608,15 @@ class AISettingsPanel:
         res = ai_client.health(wait=4)
         self.status = f"{res['source']} → {res['sample'][:34]}"
         self.status_ok = res["ok"]
+        # 온라인 백엔드로 성공했는데 provider 가 내장이면 채팅도 그 백엔드로 전환
+        src = str(res.get("source", ""))
+        if res.get("ok") and self.cfg.get("provider") == "embedded":
+            for pid in ("openrouter", "groq", "gemini"):
+                if src.startswith(pid):
+                    self.cfg["provider"] = pid
+                    st.save(self.cfg)
+                    self.status += f"  (채팅도 {pid} 로 전환)"
+                    break
 
     # --------------------------------------------------------------- draw --
     def draw(self, surf):

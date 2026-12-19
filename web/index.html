@@ -1251,6 +1251,11 @@ function toast(msg){
   clearTimeout(el._h); el._h=setTimeout(()=>el.classList.remove('show'),1700);
 }
 function setBadge(src){
+  try{
+    const c=loadAI();
+    if(src==='offline') src='offline · '+(c.provider==='embedded'?'내장':'키/설정 확인');
+  }catch(e){}
+
   const ok=src!=='offline';
   $('badge').classList.toggle('off',!ok);
   $('badgeTxt').textContent=ok?('AI · '+src):'오프라인 모드';
@@ -1782,9 +1787,12 @@ async function askAI(msgs,userText){
   if(prov==='embedded'||prov==='auto'){
     const t=await embChat(msgs);
     if(t){ aiLog({ok:true,provider:'embedded',model:embName(),detail:'내장 모델 응답 '+String(t).slice(0,40)}); return {text:t,src:'내장 '+embName()}; }
-    if(prov==='embedded'){
-      aiLog({ok:false,provider:'embedded',model:embName(),detail:'내장 모델이 응답하지 않음 → 오프라인 답변 ('+EMB.msg+')'});
-      return {text:offlineReply(userText),src:'offline'};
+    if(prov==='embedded' && !cfg.key){
+      aiLog({ok:false,provider:'embedded',model:embName(),detail:'내장 모델 응답 없음·키 없음 → 오프라인'});
+      return {text:offlineReply(userText)+'\n\n(내장 모델이 준비되지 않았고 API 키도 없어 오프라인으로 답했어요. AI 설정에서 OpenRouter 키를 저장하세요.)',src:'offline'};
+    }
+    if(prov==='embedded' && cfg.key){
+      aiLog({ok:false,provider:'embedded',model:embName(),detail:'내장 모델 응답 없음 → 키가 있어 클라우드로 재시도'});
     }
   }
 
@@ -1846,7 +1854,10 @@ async function askAI(msgs,userText){
   if(prov!=='embedded'&&prov!=='auto'&&prov!=='offline'&&errs.length){
     return {text:`${prov} 연결은 됐지만 답을 받지 못했어요. 원인: ${errs.join(' / ')}`,src:'error'};
   }
-  return {text:offlineReply(userText),src:'offline'};
+  const why = prov==='embedded'
+    ? '내장 모델이 준비되지 않았어요. AI 설정에서 OpenRouter를 고르면 온라인 모델로 답합니다.'
+    : (cfg.key ? '설정된 백엔드가 응답하지 않아 오프라인으로 답했어요.' : 'API 키가 없어 오프라인으로 답했어요. AI 설정에서 키를 저장하세요.');
+  return {text:offlineReply(userText)+'\n\n('+why+')',src:'offline'};
 }
 
 /* ---------------------------- 파일 첨부 ---------------------------- */
@@ -2087,6 +2098,11 @@ $('aDiag').onclick=async()=>{
     const t=contentOf(d)||'(빈 응답)';
     $('aiStatus').innerHTML=`<span class="ok">${info} → 성공: ${t.slice(0,40)}</span>`;
     aiLog({ok:true,provider:'openrouter',model:c.model||'openrouter/auto',detail:'진단 성공: '+t.slice(0,50)});
+    if(c.provider!=='openrouter'){
+      const c2=loadAI(); c2.provider='openrouter'; saveAI(c2); $('aProvider').value='openrouter';
+      $('aiStatus').innerHTML+=`<div class="ok" style="font-size:11px">채팅도 OpenRouter로 전환했습니다.</div>`;
+      aiLog({ok:true,provider:'openrouter',model:c2.model||'openrouter/auto',detail:'채팅 provider를 openrouter로 전환'});
+    }
   }catch(e){
     $('aiStatus').innerHTML=`<span class="bad">${info} → 실패: ${String(e.message||e).slice(0,140)}</span>`;
     aiLog({ok:false,provider:'openrouter',model:c.model||'openrouter/auto',detail:'진단 실패: '+String(e.message||e).slice(0,140)});
@@ -2100,6 +2116,10 @@ $('aTest').onclick=async()=>{
   const ok=src!=='offline';
   $('aiStatus').innerHTML=`<span class="${ok?'ok':'bad'}">${src} → ${text.slice(0,40)}</span>`;
   if(src==='offline') aiLog({ok:false,provider:$('aProvider').value,model:$('aModel').value||'(기본)',detail:'연결 테스트가 오프라인으로 끝남: '+text.slice(0,80)});
+  if(ok && src.includes('openrouter') && loadAI().provider!=='openrouter'){
+    const c=loadAI(); c.provider='openrouter'; saveAI(c); $('aProvider').value='openrouter';
+    $('aiStatus').innerHTML+=`<div class="ok" style="font-size:11px">채팅도 OpenRouter로 전환했습니다.</div>`;
+  }
   renderAiLog();
   setBadge(src);
 };
