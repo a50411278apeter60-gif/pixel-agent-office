@@ -2077,7 +2077,7 @@ async function send(){
   const label=txt||(att.length?`(첨부 ${att.length}개)`:'');
   a.history.push({role:'user',content:label,att,at:Date.now()});
   a.act={...a.act, at:Date.now()};
-  a.thinking=true; renderLog();
+  a.thinking=true; a.thinkingAt=Date.now(); renderLog();
   let text='', src='offline', turnCalls=[];
   aiLog({ok:true,provider:loadAI().provider||'embedded',model:loadAI().model||'(기본)',detail:'채팅 전송: '+label.slice(0,30)});
   try{
@@ -2102,7 +2102,7 @@ async function send(){
       if(typeof queueRetry==='function') queueRetry(a.name, label, att);
     }
   }catch(e){}
-  a.thinking=false; $('send').disabled=false;
+  a.thinking=false; a.thinkingAt=0; $('send').disabled=false;
   a.history.push({role:'assistant',content:text,at:Date.now()});
   a.act={at:Date.now(), tool:a.act.tool, busy:false, src};
   try{ saveChats(); saveOfficeState(); saveAgents(); }catch(e){}
@@ -2390,7 +2390,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='a'||e.key==='A') openAI();
   if(e.key==='r'||e.key==='R'){
     const a=agents[selected];
-    a.thinking=true; renderLog();
+    a.thinking=true; a.thinkingAt=Date.now(); renderLog();
     askAI([{role:'user',content:`사무실 근황을 한 문장으로 알려줘. 너는 ${a.name}, ${a.role}이야.`}],'근황')
       .then(({text,src})=>{
         a.thinking=false; a.history.push({role:'assistant',content:text});

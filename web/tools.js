@@ -1340,13 +1340,33 @@ function appendToolAccordions() {
   }
   const pb = document.getElementById('pendBox');
   if (pb) {
-    const n = RETRY.length;
     const par = (typeof parCount === 'function') ? parCount() : 0;
     const pmax = (typeof parMax === 'function') ? parMax() : 0;
-    const parTxt = par ? `⚙️ 병렬 작업 ${par}/${pmax}` : '';
-    pb.innerHTML = [n ? `⏳ 재연결 대기 ${n}건 <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">지금 재시도</button>` : '', parTxt, (navigator.onLine ? '' : '⚠️ 오프라인 · 재연결되면 자동으로 이어서 작업합니다')].filter(Boolean).join(' · ');
+    let openTasks = 0;
+    try { openTasks = (typeof agents !== 'undefined') ? agents.reduce((n, a) => n + (a.tasks || []).filter(t => !t.done).length, 0) : 0; } catch (e) {}
+    const n = RETRY.length;
+    const last = (typeof WORK_LAST !== 'undefined' && WORK_LAST.start) ? new Date(WORK_LAST.start) : null;
+    const hh = last ? String(last.getHours()).padStart(2, '0') + ':' + String(last.getMinutes()).padStart(2, '0') + ':' + String(last.getSeconds()).padStart(2, '0') : '-';
+    const parts = [];
+    if (par) parts.push(`⚙️ 실행 중 ${par}/${pmax}`);
+    parts.push(`대기 ${openTasks}건`);
+    parts.push(`마지막 시도 ${hh}`);
+    if (n) parts.push(`⏳ 재연결 대기 ${n}건`);
+    if (!navigator.onLine) parts.push('⚠️ 오프라인 · 재연결 시 자동 재개');
+    if (typeof WORK_LAST !== 'undefined' && WORK_LAST.err) parts.push(`❗ ${escH(WORK_LAST.err).slice(0, 60)}`);
+    pb.innerHTML = `<span style="color:#9fd0ff">${parts.join(' · ')}</span>`
+      + ` <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">▶ 지금 실행</button>`;
     const btn = document.getElementById('pendNow');
-    if (btn) btn.onclick = () => { try { window.__resumeAfterReconnect(); } catch (e) {} };
+    if (btn) btn.onclick = () => {
+      try {
+        if (typeof clearAllRunning === 'function') clearAllRunning();
+        if (typeof clearStuckWorkers === 'function') clearStuckWorkers();
+        if (typeof RETRY !== 'undefined' && RETRY.length && navigator.onLine) flushRetries();
+        workTick();
+        if (typeof toast === 'function') toast('작업 실행을 시작했어요');
+        dashRender();
+      } catch (e) { if (typeof toast === 'function') toast('실행 실패: ' + e.message); }
+    };
   }
   const list = document.getElementById('toolAccList');
   if (list) {
@@ -1535,6 +1555,7 @@ const PAR_ACTIVE = {};           /* taskId -> 시작시각 */
 const PAR_LIMIT_REMOTE = 3;      /* 클라우드 모델: 3개 동시 */
 const PAR_LIMIT_LOCAL = 1;       /* 내장 모델: 램 보호 1개 */
 const PAR_TURN_LIMIT = 6;        /* 한 업무당 최대 작업 턴 */
+const WORK_LAST = { tick: 0, start: 0, err: '', task: '' };
 
 function parMax() {
   try { const p = (loadAI().provider || 'embedded'); return p === 'embedded' ? PAR_LIMIT_LOCAL : PAR_LIMIT_REMOTE; } catch (e) { return PAR_LIMIT_REMOTE; }
@@ -1550,15 +1571,26 @@ function resetStaleRunning() {
   } catch (e) {}
 }
 
+function clearStuckWorkers() {
+  try {
+    if (typeof agents === 'undefined') return;
+    const now = Date.now();
+    agents.forEach(a => {
+      const since = a.thinkingAt || (a.act && a.act.at) || 0;
+      if (a.thinking && now - since > 90000) { a.thinking = false; a.thinkingAt = 0; }
+    });
+  } catch (e) {}
+}
+
 function pickJob() {
   if (typeof agents === 'undefined') return null;
+  const now0 = Date.now();
   for (const a of agents) {
-    if (a.thinking) continue;
+    if (a.thinking && now0 - (a.thinkingAt || (a.act && a.act.at) || 0) < 90000) continue;
     const list = a.tasks || [];
     for (const t of list) {
       if (!t || t.done) continue;
       if (PAR_ACTIVE[t.id]) continue;
-      if (t.running && Date.now() - (t.lastAt || t.startedAt || 0) < 120000) continue;
       return { a, t };
     }
   }
@@ -1570,7 +1602,9 @@ async function runJob(a, t) {
   t.running = true; t.startedAt = t.startedAt || Date.now(); t.lastAt = Date.now();
   t.turns = t.turns || 0;
   try { a.state = 'work'; a.pose = 'sit'; a.timer = 9; a.paused = false; } catch (e) {}
+  WORK_LAST.start = Date.now(); WORK_LAST.task = t.title; WORK_LAST.err = '';
   try { a.say(String('작업 중: ' + t.title).slice(0, 28), 6); } catch (e) {}
+  try { WORLD.log.push({ tool: 'auto_work', ok: true, at: nowHM(), agent: a.name, args: { task: t.title }, msg: '백그라운드 실행 시작 (턴 ' + (t.turns + 1) + ')' }); } catch (e) {}
   try {
     const brief = t.desc || t.title;
     const prompt = '다음 지시서를 지금 실제로 수행해. 반드시 도구를 사용하고, 끝나면 complete_task로 결과를 보고해.\n\n' + brief;
@@ -1588,6 +1622,15 @@ async function runJob(a, t) {
     a.history.push({ role: 'user', content: '(자동 작업) ' + t.title, at: Date.now() });
     a.history.push({ role: 'assistant', content: reply, at: Date.now() });
     a.act = { at: Date.now(), tool: ((turn && turn.calls && turn.calls[0] && turn.calls[0].tool) || ''), busy: false, src: (turn && turn.src) || '' };
+    const noCalls = !((turn && turn.calls) || []).length;
+    const offlineish = (turn && turn.src === 'offline') || /오프라인|API 키|키를 넣|모델을 (받|내려)|Failed to fetch/i.test(reply);
+    if (noCalls && offlineish) {
+      t.error = 'AI 호출 실패: ' + String(reply).slice(0, 120);
+      WORK_LAST.err = t.error;
+      try { WORLD.log.push({ tool: 'auto_work', ok: false, at: nowHM(), agent: a.name, args: { task: t.title }, msg: t.error }); } catch (e2) {}
+      try { saveOfficeState(); } catch (e2) {}
+      return;
+    }
     const doneCall = ((turn && turn.calls) || []).some(c => c && /complete_task|finish_task/.test(c.tool || ''));
     const doneText = /완료|끝냈|마쳤|다 했|완성했/i.test(reply);
     if (doneCall || doneText || t.turns >= PAR_TURN_LIMIT) {
@@ -1600,6 +1643,8 @@ async function runJob(a, t) {
   } catch (e) {
     t.error = String((e && e.message) || e).slice(0, 200);
     t.lastAt = Date.now();
+    WORK_LAST.err = t.error;
+    try { WORLD.log.push({ tool: 'auto_work', ok: false, at: nowHM(), agent: a.name, args: { task: t.title }, msg: '실패: ' + t.error }); } catch (e2) {}
   } finally {
     t.running = false;
     delete PAR_ACTIVE[t.id];
@@ -1609,6 +1654,8 @@ async function runJob(a, t) {
 function workTick() {
   try {
     if (!navigator.onLine) return;
+    clearStuckWorkers();
+    WORK_LAST.tick = Date.now();
     const max = parMax();
     let guard = 0;
     while (parCount() < max && guard++ < 10) {
@@ -1621,7 +1668,19 @@ function workTick() {
 window.__workTick = workTick;
 window.__parCount = parCount;
 setInterval(workTick, 3000);
-window.addEventListener('load', () => { setTimeout(() => { try { resetStaleRunning(); workTick(); } catch (e) {} }, 2500); });
+function clearAllRunning() {
+  try {
+    const fix = t => { if (t) { t.running = false; } };
+    (WORLD.tasks || []).forEach(fix);
+    if (typeof agents !== 'undefined') agents.forEach(a => (a.tasks || []).forEach(fix));
+  } catch (e) {}
+}
+window.addEventListener('load', () => {
+  clearAllRunning(); clearStuckWorkers();
+  setTimeout(() => { try { clearAllRunning(); clearStuckWorkers(); workTick(); } catch (e) {} }, 1200);
+  setTimeout(() => { try { workTick(); } catch (e) {} }, 4000);
+});
+if (document.readyState === 'complete') { setTimeout(() => { try { clearAllRunning(); workTick(); } catch (e) {} }, 800); }
 
 /* 기존 순차 재개는 병렬 실행기로 위임 */
 resumeOpenTasks = async function () { workTick(); return 0; };
