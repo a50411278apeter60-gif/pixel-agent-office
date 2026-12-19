@@ -87,8 +87,9 @@ public class LocalServer {
             try {
                 s = server.accept();
                 handle(s);
-            } catch (Exception e) {
-                /* 한 요청 실패가 서버를 죽이지 않게 */
+            } catch (Throwable e) {
+                /* 한 요청 실패(심지어 StackOverflowError)도 앱을 죽이지 않게 */
+                message = String.valueOf(e);
             } finally {
                 try { if (s != null) s.close(); } catch (Exception ignored) {}
             }
@@ -155,8 +156,15 @@ public class LocalServer {
         File old = new File(ctx.getFilesDir(), "models");
         if (!d.exists() && old.exists()) { try { old.renameTo(d); } catch (Exception ignored) {} }
         if (!d.exists()) d.mkdirs();
+        return d;      /* 마이그레이션은 ensureMigrated() 에서 한 번만 (여기서 부르면 무한 재귀) */
+    }
+
+    private volatile boolean migrated = false;
+
+    private void ensureMigrated() {
+        if (migrated) return;
+        migrated = true;
         migrateLegacy();
-        return d;
     }
 
     /** 모델마다 파일을 따로 보관한다 → 모델을 바꿨다 돌아와도 다시 받지 않는다. */
@@ -238,6 +246,7 @@ public class LocalServer {
 
     private synchronized void startDownload(final String name, final String url) {
         if ("downloading".equals(state)) return;
+        ensureMigrated();
         final String id = String.valueOf(name);
         currentName = id;
         /* 이미 받아둔 모델이면 즉시 ready (다시 내려받지 않는다) */
@@ -251,7 +260,10 @@ public class LocalServer {
         message = "";
         done = 0; total = 0;
         Thread t = new Thread(new Runnable() {
-            @Override public void run() { download(name, url); }
+            @Override public void run() {
+                try { download(name, url); }
+                catch (Throwable t) { state = "error"; message = String.valueOf(t); }
+            }
         }, "pao-model");
         t.setDaemon(true);
         t.start();

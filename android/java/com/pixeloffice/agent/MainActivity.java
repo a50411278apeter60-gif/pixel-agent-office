@@ -144,6 +144,7 @@ public class MainActivity extends Activity {
             }
         });
         web.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
+        installCrashGuard();
         termux = new TermuxBridge(getApplicationContext());
         /* prompt()/alert()/console 이 WebView 에서도 동작하도록 */
         web.setWebChromeClient(new WebChromeClient());
@@ -161,6 +162,30 @@ public class MainActivity extends Activity {
                     android.widget.Toast.LENGTH_LONG).show();
         }
         web.loadUrl(url);
+    }
+
+    /** 처리되지 않은 예외로 앱이 갑자기 닫히지 않게 하고, 원인을 파일에 남긴다. */
+    private void installCrashGuard() {
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    java.io.File dir = new java.io.File(getFilesDir(), "data");
+                    if (!dir.exists()) dir.mkdirs();
+                    java.io.File f = new java.io.File(dir, "crash.log");
+                    java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileWriter(f, true));
+                    w.println("=== " + new java.util.Date() + " [" + t.getName() + "]");
+                    e.printStackTrace(w);
+                    w.close();
+                } catch (Throwable ignored) { }
+                if (isFinishing()) {
+                    if (prev != null) prev.uncaughtException(t, e);
+                } else {
+                    /* 화면 스레드가 아니면 앱은 계속 살려둔다 */
+                    android.util.Log.e("PAO", "crash guarded: " + e);
+                }
+            }
+        });
     }
 
     @Override

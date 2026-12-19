@@ -428,3 +428,18 @@ pixel-agent-office/
 * 다운로드 완결성 검사: Content-Length 와 실제 바이트가 다르면 저장하지 않고 오류 처리,
   데스크톱은 `.ok` 마커(크기 기록)로 완전한 파일만 재사용합니다.
 * `has_model()` 이 크기 기록을 확인하므로 잘린 파일을 "이미 받음"으로 오인하지 않습니다.
+
+## 2026-12-19 — 모델 다운로드 시작하자 앱이 닫히던 문제 (치명 버그)
+
+**증상**: 모델을 내려받으려 하면 앱이 즉시 종료됨
+
+**원인**: `LocalServer.modelDir()` 가 매번 `migrateLegacy()` 를 호출하고,
+`migrateLegacy()` → `readLastId()` → `lastIdFile()` → `modelDir()` 로 되돌아오는
+**무한 재귀(StackOverflowError)**. `StackOverflowError` 는 `Exception` 이 아니라 `Error` 라서
+`catch (Exception)` 에 잡히지 않고 프로세스가 죽었습니다.
+
+**수정**
+* `modelDir()` 는 경로만 반환, 마이그레이션은 `ensureMigrated()` 로 **1회만** 실행
+* 요청 루프와 다운로드 스레드를 `catch (Throwable)` 로 감싸 어떤 오류도 앱을 죽이지 않게
+* `MainActivity` 에 전역 예외 핸들러 추가 → 원인을 `files/data/crash.log` 에 기록하고 앱 유지
+* 모델 경로 로직을 JVM에서 따로 돌려 검증: 새 설치/예전 파일 이전/모델 전환 후 복귀/2000회 호출 시 재귀 없음
