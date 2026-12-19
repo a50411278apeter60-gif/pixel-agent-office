@@ -298,3 +298,58 @@ def auto_dispatch_args(world: World, caller, text: str) -> dict | None:
     if not str(text or "").strip():
         return None
     return {"goal": str(text).strip()[:200]}
+
+
+# --------------------------------------------------------------------------
+# 도구: talk_to_agent — 직원끼리 대화 (질문·전달·협의)
+# --------------------------------------------------------------------------
+@tool("talk_to_agent", "팀", "동료와 직접 대화한다 (질문·전달·협의). 업무 요청이면 그 동료에게 업무로 배정된다",
+      [Param("agent", "str", "대화할 동료 이름", True),
+       Param("message", "str", "전할 말이나 질문", True)],
+      triggers=(r"(?P<agent>[\w가-힣]{1,8})\s*(?:에게|한테|랑|와)\s*(?P<message>.+?)\s*(?:전해|말해|물어|알려|협의)",),
+      usage="서연에게 로그인 화면 확인해 달라고 전해", native=True)
+def t_talk_to_agent(w: World, a, agent="", message="", **_):
+    tgt = _ag(w, agent, None)
+    if tgt is None or tgt is a:
+        return ToolResult(False, "대화할 동료를 찾지 못했어요.")
+    q = str(message or "").strip() or "지금 상황 공유해 주세요."
+    _say(a, f"{tgt.name}님, {q}", 6)
+    reply = ""
+    try:
+        reply, _src = ai_client.ask([
+            {"role": "system", "content": f"너는 픽셀 오피스의 {tgt.name}({tgt.role})이다. "
+                                          f"성격: {tgt.persona}. 동료 {a.name}({a.role})과 대화 중이다. "
+                                          f"한국어 존댓말 1~3문장으로 답하고 필요하면 맡을 일을 제안한다."},
+            {"role": "user", "content": q}], fallback_user_text=q, wait=15)
+    except Exception:
+        reply = ""
+    if not reply:
+        reply = "확인해서 알려드릴게요!"
+    _say(tgt, reply, 9)
+    try:
+        tgt.history.append(("user", f"{a.name}: {q}"))
+        tgt.history.append(("assistant", reply))
+        a.history.append(("assistant", f"→ {tgt.name}: {q}"))
+    except Exception:
+        pass
+    w.notify(f"💬 {a.name} ↔ {tgt.name}", 4)
+    # 업무 요청이면 실제 업무로 배정
+    if re.search(r"해\s*줘|해줘|부탁|맡아|진행|수정|고쳐|만들", q):
+        item = {"id": w._task_no, "title": q[:60], "priority": "보통", "owner": tgt.name,
+                "done": False, "by": a.name, "kind": "대화"}
+        w._task_no += 1
+        w.tasks.append(item)
+        try:
+            tgt.assign_task(item)
+            tgt.paused = False
+        except Exception:
+            tgt.state = "work"
+    return ToolResult(True, f"{a.name} → {tgt.name}: \"{q[:40]}\" / 답: {reply[:60]}")
+
+
+def auto_talk_args(world: World, caller, text: str) -> dict | None:
+    """'서연에게 ~ 전해' 같은 표현이면 대화 도구로 연결."""
+    m = re.search(r"([\w가-힣]{1,8})\s*(?:에게|한테|랑|와)\s*(.+?)\s*(?:전해|말해|물어|알려)", text or "")
+    if not m:
+        return None
+    return {"agent": m.group(1), "message": m.group(2).strip()}

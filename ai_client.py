@@ -420,3 +420,71 @@ def health(wait: float = 6.0) -> dict:
 if __name__ == "__main__":
     print(json.dumps(status(), ensure_ascii=False, indent=2))
     print(health())
+
+
+def chat_with_tools(messages: list[dict], tools: list[dict], max_steps: int = 5,
+                    run_tool=None, timeout: float = 60):
+    """도구 목록을 모델 요청에 넘겨(tool_calls) 여러 스텝 연속 실행한다.
+
+    run_tool(name, args) -> (ok, msg) 를 넘기면 모델이 요청한 도구를 실제로 실행한다.
+    성공하면 (마지막 텍스트, 실행기록) 을, 지원하지 않으면 None 을 돌려준다.
+    """
+    cfg = st.load()
+    choice = (cfg.get("provider") or "embedded").lower()
+    key = (cfg.get("api_key") or "").strip()
+    model = (cfg.get("model") or "").strip()
+    if choice == "openrouter":
+        base, model = "https://openrouter.ai/api", model or "openrouter/auto"
+        extra = {"HTTP-Referer": "https://base44.com", "X-Title": "Pixel Agent Office"}
+    elif choice == "groq":
+        base, model = "https://api.groq.com/openai", model or "llama-3.3-70b-versatile"
+        extra = None
+        if not key:
+            return None
+    elif choice == "lmstudio":
+        base, model, extra = cfg["lmstudio_url"], model or "local-model", None
+        key = ""
+    elif choice == "llamacpp":
+        base, model, extra = cfg["llamacpp_url"], model or "local-model", None
+        key = ""
+    else:
+        return None
+
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    if extra:
+        headers.update(extra)
+    url = base.rstrip("/") + "/v1/chat/completions"
+    msgs = list(messages)
+    log: list[str] = []
+    for _ in range(max_steps):
+        payload = {"model": model, "messages": msgs, "temperature": 0.6,
+                   "max_tokens": 1200, "stream": False,
+                   "tools": tools, "tool_choice": "auto"}
+        try:
+            obj = _post_json(url, payload, headers, timeout)
+        except Exception:
+            return None
+        msg = (obj.get("choices") or [{}])[0].get("message") or {}
+        calls = msg.get("tool_calls") or []
+        if calls and run_tool:
+            msgs.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+            for c in calls:
+                fn = (c.get("function") or {})
+                name = fn.get("name") or ""
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except Exception:
+                    args = {}
+                ok, m = run_tool(name, args)
+                log.append(f"{name} {'성공' if ok else '실패'}: {str(m)[:80]}")
+                msgs.append({"role": "tool", "tool_call_id": c.get("id") or name, "content": str(m)[:500]})
+            continue
+        text = (msg.get("content") or "").strip()
+        if text:
+            return text, log
+        break
+    if log:
+        return " · ".join(log[-3:]), log
+    return None

@@ -1483,6 +1483,32 @@ function contentOf(d){
     return null;
   }catch(e){ return null; }
 }
+/* 도구 목록을 모델 요청에 직접 넘기는 네이티브 호출 (OpenAI 호환 tool_calls) */
+async function nativeChat(msgs, tools){
+  const cfg=loadAI();
+  const prov=cfg.provider||'embedded';
+  let base='', key='', extra=null, model=cfg.model||'';
+  if(prov==='openrouter'){ base='https://openrouter.ai/api'; key=cfg.key; model=model||'openrouter/auto';
+    extra={'HTTP-Referer':'https://base44.com','X-Title':'Pixel Agent Office'}; }
+  else if(prov==='groq'){ base='https://api.groq.com/openai'; key=cfg.key; model=model||'llama-3.3-70b-versatile'; }
+  else if(prov==='lmstudio'){ base=cfg.lmstudio; model=model||'local-model'; }
+  else if(prov==='llamacpp'){ base=cfg.llamacpp; model=model||'local-model'; }
+  else return null;
+  const h=key?{Authorization:'Bearer '+key}:{};
+  const d=await postJSON(base.replace(/\/$/,'')+'/v1/chat/completions',
+    {model,messages:msgs,temperature:.6,max_tokens:1200,stream:false,
+     tools,tool_choice:'auto'},{...h,...(extra||{})});
+  const m=(d&&d.choices&&d.choices[0]&&d.choices[0].message)||{};
+  const rawCalls=m.tool_calls||[];
+  const calls=rawCalls.map((c,i)=>({id:c.id||('call_'+i), name:c.function&&c.function.name,
+    args:(function(){ try{ return JSON.parse((c.function&&c.function.arguments)||'{}'); }catch(e){ return {}; } })()}))
+    .filter(c=>c.name);
+  let txt=m.content||'';
+  if(Array.isArray(txt)) txt=txt.map(x=>x&&x.text?x.text:'').join('');
+  aiLog({ok:true,provider:prov,model,detail:'네이티브 도구 호출: '+(calls.map(c=>c.name).join(',')||'없음')});
+  return {text:String(txt||'').trim(), calls, rawCalls};
+}
+
 async function openaiChat(base,model,msgs,key,extra,maxTokens){
   const h=key?{Authorization:'Bearer '+key}:{};
   const url=base.replace(/\/$/,'')+'/v1/chat/completions';

@@ -833,9 +833,37 @@ function defaultArgs(t, a) {
   return out;
 }
 
-const TOOL_RULES = `너는 픽셀 오피스에서 일하는 AI 직원이고, 아래 도구를 실제로 실행할 수 있다.
-도구를 쓰려면 설명 없이 JSON 한 줄만 출력한다: {"tool":"도구이름","args":{...}}
-도구가 필요 없으면 {"reply":"한국어 존댓말 1~3문장"} 만 출력한다.`;
+const TOOL_RULES = `너는 픽셀 오피스에서 실제로 일하는 AI 직원이다. 아래 도구는 진짜로 실행된다.
+
+[절대 규칙]
+1) 실행·조회·배정·생성은 반드시 도구로 한다. 말로만 "했습니다"라고 하지 않는다.
+2) 도구는 한 번에 하나씩, JSON 한 줄로만 출력한다: {"tool":"도구이름","args":{...}}
+   예) {"tool":"create_task","args":{"title":"로그인 500 수정","priority":"높음"}}
+3) 도구 결과가 오면 다음 도구를 이어서 쓸 수 있다. 필요한 만큼 **연속으로** 사용한다(최대 5회).
+4) 일(업무)은 반드시 도구로 시킨다:
+   - 남에게 맡길 때 → delegate_work (직업별 자동 배정)
+   - 상사가 팀에 지시할 때 → dispatch_orders
+   - 내가 직접 처리할 일 → create_task 로 등록 후 start_focus
+5) 동료와 대화할 때 → talk_to_agent (질문·전달·회의 요청 모두)
+6) 도구가 전혀 필요 없을 때만 {"reply":"한국어 존댓말 1~3문장"} 을 출력한다.
+7) 없는 도구를 지어내지 않는다. 실패하면 다른 도구로 다시 시도한다.`;
+
+function toolSchema() {
+  return TOOL_META.filter(t => RUN[t.n]).map(t => ({
+    type: 'function',
+    function: {
+      name: t.n, description: t.d,
+      parameters: {
+        type: 'object',
+        properties: Object.fromEntries(t.p.map(p => [p[0], {
+          type: p[1] === 'int' ? 'integer' : p[1] === 'float' ? 'number' : p[1] === 'bool' ? 'boolean' : 'string',
+          description: p[2], ...(p[5] ? { enum: p[5] } : {})
+        }])),
+        required: t.p.filter(p => p[3]).map(p => p[0])
+      }
+    }
+  }));
+}
 
 function toolCatalog() {
   return TOOL_CATS.map(c => '[' + c + ']\n' + TOOL_META.filter(t => t.c === c).map(t => `- ${t.n}: ${t.d}`).join('\n')).join('\n');
@@ -891,6 +919,36 @@ function parseTurn(raw) {
   return { kind: 'reply', value: clean.slice(0, 400) };
 }
 const obsText = calls => calls.map(c => `- ${c.tool} → ${c.ok ? '성공' : '실패'}: ${c.msg}`).join('\n');
+async function runNativeToolLoop(a, text, att) {
+  const cfg = loadAI();
+  const prov = cfg.provider || 'embedded';
+  const supports = ['openrouter', 'groq', 'lmstudio', 'llamacpp'].includes(prov) && (cfg.key || prov === 'lmstudio' || prov === 'llamacpp');
+  if (!supports || typeof nativeChat !== 'function') return null;
+  const calls = [];
+  let msgs = buildToolMessages(a, text, '', att);
+  for (let step = 0; step < 5; step++) {
+    const out = await nativeChat(msgs, toolSchema());
+    if (!out) return null;
+    if (out.calls && out.calls.length) {
+      const msg = { role: 'assistant', content: out.text || '', tool_calls: out.rawCalls };
+      msgs.push(msg);
+      for (const c of out.calls) {
+        const res = await execTool(a, c.name, c.args || {});
+        calls.push(res);
+        msgs.push({ role: 'tool', tool_call_id: c.id, content: String(res.msg || '') });
+      }
+      continue;                       /* 도구 결과를 넣고 다시 모델에게 → 연속 사용 */
+    }
+    const reply = (out.text || '').trim();
+    if (reply) {
+      return { reply: (calls.length ? composeReply(calls) + ' ' : '') + reply.slice(0, 300), calls, src: prov };
+    }
+    break;
+  }
+  if (calls.length) return { reply: composeReply(calls), calls, src: prov };
+  return null;
+}
+
 function composeReply(calls) {
   if (!calls.length) return '네, 알겠습니다!';
   const oks = calls.filter(c => c.ok), fails = calls.filter(c => !c.ok);
@@ -901,6 +959,11 @@ function composeReply(calls) {
 }
 
 async function runToolsTurn(a, text, att) {
+  /* 1) 네이티브 도구 호출(모델 요청에 도구 목록 전달) — 여러 스텝 반복 */
+  try {
+    const native = await runNativeToolLoop(a, text, att);
+    if (native) return native;
+  } catch (e) { /* 폴백으로 */ }
   const plan = planTools(text);
   try {
     if (typeof isBoss === 'function' && isBoss(a) && !plan.some(p => p[0] === 'dispatch_orders')) {
