@@ -149,9 +149,14 @@ const RUN = {
 
   /* ---- 업무 ---- */
   create_task(a, x) {
-    const title = (x.title || '').trim() || '새 업무';
-    const t = { id: WORLD.taskNo++, title: title.slice(0, 40), priority: x.priority || '보통', owner: a.name, done: false };
+    const title = cleanTitle(x.title, '새 업무');
+    if (!title || isJunkTitle(title)) return { ok: false, msg: '제목이 지시문이라 업무로 만들지 않았어요.' };
+    if (openCount(a) >= MAX_OPEN_PER_AGENT) return { ok: false, msg: `${a.name}님은 진행 중인 업무가 ${MAX_OPEN_PER_AGENT}건이라 더 만들지 않았어요.` };
+    if ((a.tasks || []).some(t => t && !t.done && normTitle(t.title) === normTitle(title))) return { ok: false, msg: `이미 같은 업무가 있어요: ${title}` };
+    if (totalOpen() >= MAX_OPEN_TOTAL) return { ok: false, msg: '전체 진행 업무가 상한이라 새로 만들지 않았어요.' };
+    const t = { id: WORLD.taskNo++, title, priority: x.priority || '보통', owner: a.name, done: false, depth: 1 };
     WORLD.tasks.push(t);
+    a.tasks = a.tasks || []; a.tasks.push(t);
     a.say(`할 일 추가: ${t.title} (${t.priority})`);
     return { ok: true, msg: `할 일 #${t.id} '${t.title}' 추가했어요. (${t.priority})` };
   },
@@ -758,18 +763,51 @@ function detailSpec(goal, role, name, title){
   return lines.join('\n');
 }
 
+function isBossRole(a) { return /상사|팀장|리드|매니저|PM|기획|총괄/.test((a && a.role) || ''); }
+function openCount(tgt) { return ((tgt && tgt.tasks) || []).filter(t => t && !t.done).length; }
+function totalOpen() { return (WORLD.tasks || []).filter(t => t && !t.done).length; }
+function normTitle(t) { return String(t || '').replace(/[^\w가-힣]/g, '').slice(0, 24); }
+function cleanTitle(raw, fallback) {
+  let t = String(raw || '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^다음 지시서[^.]*[.。]?\s*/g, '').replace(/지금 실제로 수행해[^.]*[.。]?\s*/gi, '');
+  t = t.replace(/반드시 도구[^.]*[.。]?\s*/gi, '').replace(/끝나면 complete_task[^.]*[.。]?\s*/gi, '');
+  t = t.split(/[.。\n]/)[0].trim();
+  if (!t) t = String(fallback || '업무');
+  return t.slice(0, 40);
+}
+
+const MAX_OPEN_TOTAL = 24;      /* 사무실 전체 동시 진행 상한 */
+const MAX_OPEN_PER_AGENT = 4;   /* 직원 1명당 동시 진행 상한 */
+const MAX_DEPTH = 1;            /* 상사(0) → 직원(1)까지만 배정 허용 */
+
 RUN.dispatch_orders = (a, x) => {
+  if (!isBossRole(a)) {
+    const c = { tool: 'dispatch_orders', ok: false, msg: '배정은 상사만 할 수 있어요. 지시서는 직접 처리합니다.', at: nowHM(), agent: a.name, args: x };
+    WORLD.log.push(c);
+    return c;
+  }
+  const depth = Number(x.depth || 0);
+  if (depth > MAX_DEPTH) {
+    const c = { tool: 'dispatch_orders', ok: false, msg: '배정 단계가 너무 깊어요(상사 → 직원까지만).', at: nowHM(), agent: a.name, args: x };
+    WORLD.log.push(c);
+    return c;
+  }
   let orders = Array.isArray(x.orders) ? x.orders.filter(o => o && (o.to || o.name)) : [];
   if (!orders.length) orders = splitGoal(a, x.goal || x.task || '');
   if (!orders.length) return { ok: false, msg: '지시할 직원을 찾지 못했어요.' };
   const done = [];
+  const skipped = [];
   for (const o of orders.slice(0, 6)) {
+    if (totalOpen() >= MAX_OPEN_TOTAL) { skipped.push('전체 진행 상한'); break; }
     const tgt = findAgent(o.to || o.name, null);
     if (!tgt || tgt === a) continue;
-    const title = String(o.title || o.task || x.goal || '업무').slice(0, 70);
+    if (openCount(tgt) >= MAX_OPEN_PER_AGENT) { skipped.push(`${tgt.name} 상한`); continue; }
+    const title = cleanTitle(o.title || o.task, x.goal || '업무');
+    const dupKey = normTitle(title);
+    if ((tgt.tasks || []).some(t => t && !t.done && normTitle(t.title) === dupKey)) { skipped.push(`${tgt.name} 중복`); continue; }
     const goal = String(o.desc || x.goal || title);
     const spec = detailSpec(goal, tgt.role, tgt.name, title);
-    const item = { id: WORLD.taskNo++, title, priority: o.priority || '높음', owner: tgt.name, done: false, by: a.name, kind: '지시', desc: spec };
+    const item = { id: WORLD.taskNo++, title, priority: o.priority || '높음', owner: tgt.name, done: false, by: a.name, kind: '지시', desc: spec, depth: depth + 1 };
     WORLD.tasks.push(item);
     tgt.tasks = tgt.tasks || [];
     tgt.tasks.push(item);
@@ -778,7 +816,11 @@ RUN.dispatch_orders = (a, x) => {
     tgt.say(`상사 지시: ${title}`, 7);
     done.push(`${tgt.name}(${tgt.role}) ← #${item.id} ${title}`);
   }
-  if (!done.length) return { ok: false, msg: '지시 대상을 찾지 못했어요.' };
+  if (!done.length) {
+    const c = { tool: 'dispatch_orders', ok: false, msg: '새로 배정하지 않았어요' + (skipped.length ? ` (${skipped.join(', ')})` : ''), at: nowHM(), agent: a.name, args: x };
+    WORLD.log.push(c);
+    return c;
+  }
   a.say(`지시 완료! ${done.length}명에게 맡겼어요.`, 7);
   WORLD.notice = `${a.name} 지시 → ${done.length}명`; WORLD.noticeT = 5;
   return { ok: true, msg: '상사 지시: ' + done.join(' / ') };
@@ -1357,7 +1399,10 @@ function appendToolAccordions() {
     if (!navigator.onLine) parts.push('⚠️ 오프라인 · 재연결 시 자동 재개');
     if (typeof WORK_LAST !== 'undefined' && WORK_LAST.err) parts.push(`❗ ${escH(WORK_LAST.err).slice(0, 60)}`);
     pb.innerHTML = `<span style="color:#9fd0ff">${parts.join(' · ')}</span>`
-      + ` <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">▶ 지금 실행</button>`;
+      + ` <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">▶ 지금 실행</button>`
+      + ` <button id="pendClean" style="margin-left:4px;font-size:10px;background:#3a2b2b;color:#f0d3d3;border:1px solid #5d3d3d;border-radius:6px;padding:2px 8px">🧹 업무 정리</button>`;
+    const cb = document.getElementById('pendClean');
+    if (cb) cb.onclick = () => { try { const n = dedupeTasks(true); dashRender(); return n; } catch (e) {} };
     const btn = document.getElementById('pendNow');
     if (btn) btn.onclick = () => {
       try {
@@ -1403,8 +1448,8 @@ try {
         const said = (out && out.reply) || '';
         const claimed = /맡겼|맡기|배분|배정|지시했|지시를|할당|분담|나눠\s*줬|전달했/.test(said);
         const noCalls = !(out && out.calls && out.calls.length);
-        if (claimed && noCalls) {
-          const r = await execTool(a, 'dispatch_orders', { goal: text });
+        if (claimed && noCalls && isBossRole(a)) {
+          const r = await execTool(a, 'dispatch_orders', { goal: text, depth: 0 });
           if (r && r.ok) {
             out.calls = [r];
             out.reply = composeReply([r]) + ' ' + said;
@@ -1426,19 +1471,22 @@ async function ensureToolUse(a, text, reply, calls) {
   const wantsWork = /만들|구현|개발|수정|고쳐|추가|작성|리팩터|테스트|배포|분석|정리|기획|사이트|앱|기능|버그/.test(String(text || ''));
   const ran = (out.calls.length > 0) || ((WORLD.log || []).length > logBefore);
 
-  if (!ran && (claimed || isBoss || wantsWork)) {
-    const r = await Promise.resolve(execTool(a, 'dispatch_orders', { goal: String(text || '') }));
+  if (!ran && isBoss && (claimed || wantsWork)) {
+    const r = await Promise.resolve(execTool(a, 'dispatch_orders', { goal: String(text || ''), depth: 0 }));
     out.calls.push(r);
     if (r && r.ok) {
       out.reply = (composeReply([r]) + ' ' + said).trim();
       if (typeof toast === 'function') toast('직원들에게 실제 업무를 배정했어요');
     } else {
-      out.reply = (said + `\n(배정 실패: ${(r && r.msg) || '대상 없음'})`).trim();
+      out.reply = (said + `\n(배정: ${(r && r.msg) || '대상 없음'})`).trim();
     }
   }
   const ran2 = (out.calls.length > 0) || ((WORLD.log || []).length > logBefore);
   if (!ran2) {
-    const r2 = await Promise.resolve(execTool(a, 'create_task', { title: String(text || '업무').slice(0, 60) }));
+    /* 직원이 도구를 하나도 안 썼다면: 새 업무를 만들지 않고 실제 작업 기록을 남긴다 */
+    const r2 = isBoss
+      ? await Promise.resolve(execTool(a, 'log_work', { minutes: 5, what: cleanTitle(text, '업무 확인') }))
+      : await Promise.resolve(execTool(a, 'log_work', { minutes: 5, what: cleanTitle(text, '지시서 확인') }));
     out.calls.push(r2);
     if (r2 && r2.ok) out.reply = (composeReply([r2]) + ' ' + out.reply).trim();
   }
@@ -1687,3 +1735,40 @@ if (document.readyState === 'complete') { setTimeout(() => { try { clearAllRunni
 
 /* 기존 순차 재개는 병렬 실행기로 위임 */
 resumeOpenTasks = async function () { workTick(); return 0; };
+
+/* ================= 업무 폭주 정리 ================= */
+function isJunkTitle(t) {
+  const s = String(t || '');
+  return /^\s*다음 지시서/.test(s) || /지금 실제로 수행해/.test(s) || /반드시 도구 사용/.test(s);
+}
+function dedupeTasks(verbose) {
+  let removed = 0;
+  const seen = new Set();
+  const keepPerAgent = {};
+  const keep = [];
+  const pool = (WORLD.tasks || []).slice().sort((x, y) => (y.id || 0) - (x.id || 0)); /* 최신 우선 */
+  for (const t of pool) {
+    if (!t) continue;
+    if (!t.done && isJunkTitle(t.title)) { removed++; continue; }
+    if (!t.done) {
+      const key = (t.owner || '') + '|' + normTitle(t.title);
+      if (seen.has(key)) { removed++; continue; }
+      seen.add(key);
+      const n = keepPerAgent[t.owner] = (keepPerAgent[t.owner] || 0) + 1;
+      if (n > MAX_OPEN_PER_AGENT) { removed++; continue; }
+    }
+    keep.push(t);
+  }
+  if (removed) {
+    const keepIds = new Set(keep.map(t => t.id));
+    WORLD.tasks = keep;
+    if (typeof agents !== 'undefined') agents.forEach(a => {
+      a.tasks = (a.tasks || []).filter(t => !t || keepIds.has(t.id) || t.done);
+    });
+    try { saveOfficeState(); } catch (e) {}
+  }
+  if (verbose && typeof toast === 'function') toast(removed ? `중복·폭주 업무 ${removed}건을 정리했어요` : '정리할 업무가 없어요');
+  return removed;
+}
+window.__dedupeTasks = dedupeTasks;
+window.addEventListener('load', () => { setTimeout(() => { try { dedupeTasks(false); } catch (e) {} }, 1500); });
