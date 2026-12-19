@@ -1961,6 +1961,18 @@ function embUI(){
 }
 
 /* ------------------------------ AI 호출 ------------------------------ */
+function freeDailyLimitMsg(){
+  const now=new Date();
+  const next=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+1,0,0,0));
+  const kst=new Date(next.getTime()+9*3600*1000);
+  return 'OpenRouter 무료 모델 일일 한도를 다 썼어요(계정 전체 공통). 초기화: '
+    + kst.toLocaleString('ko-KR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
+    + ' (한국시간). 해결: ① OpenRouter에 10달러 크레딧 충전 → 하루 1000회 무료 ② Groq 무료 키 사용 ③ 내장 로컬 모델 사용';
+}
+function nextUtcMidnight(){ const n=new Date(); return Date.UTC(n.getUTCFullYear(),n.getUTCMonth(),n.getUTCDate()+1,0,0,0); }
+window.__freeDailyLimitMsg=freeDailyLimitMsg;
+window.__nextUtcMidnight=nextUtcMidnight;
+
 async function askAI(msgs,userText){
   const cfg=loadAI();
   const prov=cfg.provider||'embedded';
@@ -2019,8 +2031,15 @@ async function askAI(msgs,userText){
       } else if(p==='openrouter'){
         if(!cfg.key){ aiLog({ok:false,provider:'openrouter',model:cfg.model||'',detail:'API 키가 비어 있음 — AI 설정에서 키를 저장하세요'}); continue; }
         const model=cfg.model||'openrouter/auto';
-        const txt=await openaiChat('https://openrouter.ai/api',model,msgs,cfg.key,
-          {'HTTP-Referer':'https://base44.com','X-Title':'Pixel Agent Office'});
+        let txt=null;
+        try{
+          txt=await openaiChat('https://openrouter.ai/api',model,msgs,cfg.key,
+            {'HTTP-Referer':'https://base44.com','X-Title':'Pixel Agent Office'});
+        }catch(oe){
+          const m=String((oe&&oe.message)||oe);
+          if(/free-models-per-day/i.test(m)) throw new Error('FREE_LIMIT '+m);
+          throw oe;
+        }
         if(txt){ aiLog({ok:true,provider:'openrouter',model,detail:'요청 성공 '+txt.slice(0,40)}); return {text:txt,src:'openrouter'}; }
       }
     }catch(e){
@@ -2028,6 +2047,34 @@ async function askAI(msgs,userText){
       errs.push(p+': '+msg);
       aiLog({ok:false,provider:p,model:(cfg.model||'(기본)'),detail:msg.slice(0,160)});
     }
+  }
+  /* OpenRouter 무료 일일 한도 소진 → 대안 백엔드로 자동 전환 */
+  if(errs.some(x => /FREE_LIMIT|free-models-per-day/i.test(x))){
+    const why=freeDailyLimitMsg();
+    try{
+      if(cfg.groqKey || (cfg.key && cfg.provider==='groq')){
+        const gk=cfg.groqKey||cfg.key;
+        const gmodel=cfg.groqModel||'llama-3.3-70b-versatile';
+        const t2=await openaiChat('https://api.groq.com/openai',gmodel,msgs,gk);
+        if(t2){ aiLog({ok:true,provider:'groq',model:gmodel,detail:'무료 한도 대체 → groq 성공'}); return {text:t2,src:'groq · '+gmodel}; }
+      }
+      if(cfg.geminiKey){
+        const gmodel=cfg.geminiModel||'gemini-2.0-flash';
+        const sys=msgs.filter(m=>m.role==='system').map(m=>m.content).join('\n');
+        const contents=msgs.filter(m=>m.role!=='system').map(m=>({role:m.role==='user'?'user':'model',parts:[{text:m.content}]}));
+        const payload={contents,generationConfig:{temperature:.85,maxOutputTokens:8192}};
+        if(sys) payload.systemInstruction={parts:[{text:sys}]};
+        const d2=await postJSON(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(gmodel)}:generateContent?key=${encodeURIComponent(cfg.geminiKey)}`,payload);
+        const t3=((d2?.candidates?.[0]?.content?.parts)||[]).map(x=>x.text||'').join('').trim();
+        if(t3){ aiLog({ok:true,provider:'gemini',model:gmodel,detail:'무료 한도 대체 → gemini 성공'}); return {text:t3,src:'gemini · '+gmodel}; }
+      }
+      if(EMB.ready){
+        const t4=await embChat(msgs);
+        if(t4){ aiLog({ok:true,provider:'embedded',model:embName(),detail:'무료 한도 대체 → 내장 성공'}); return {text:t4,src:'내장 '+embName()}; }
+      }
+    }catch(e2){}
+    aiLog({ok:false,provider:'openrouter',model:cfg.model||'',detail:'무료 모델 일일 한도 소진'});
+    return {text:why,src:'error'};
   }
   /* 직접 고른 백엔드가 실패하면 오프라인으로 조용히 바꾸지 않고 원인을 보여준다 */
   if(prov!=='embedded'&&prov!=='auto'&&prov!=='offline'&&!errs.length&&!cfg.key){
@@ -3989,8 +4036,11 @@ try {
 } catch (e) {}
 
 /* ---------- 어떤 답변이든 최소 1개 도구를 실제로 실행하도록 보장 ---------- */
+const AI_FAIL_RE = /일일 한도|무료 모델 일일|API 키|크레딧|HTTP 4\d\d|HTTP 5\d\d|요청 시간 초과|Failed to fetch|오프라인|한도 초과/i;
 async function ensureToolUse(a, text, reply, calls) {
   const said = String(reply || '');
+  /* AI 호출 자체가 실패한 답변이면 도구를 억지로 실행하지 않는다(가짜 진행 방지) */
+  if (AI_FAIL_RE.test(said) && !(calls && calls.length)) return { reply: said, calls: [] };
   const logBefore = (WORLD.log || []).length;
   const out = { reply: said, calls: (calls || []).slice() };
   const claimed = /맡겼|맡기|배분|배정|지시|할당|분담|나눠\s*줬|전달했|전달하/.test(said);
@@ -4200,12 +4250,12 @@ async function runJob(a, t) {
     a.history.push({ role: 'user', content: '(자동 작업) ' + t.title, at: Date.now() });
     a.history.push({ role: 'assistant', content: reply, at: Date.now() });
     a.act = { at: Date.now(), tool: ((turn && turn.calls && turn.calls[0] && turn.calls[0].tool) || ''), busy: false, src: (turn && turn.src) || '' };
-    const noCalls = !((turn && turn.calls) || []).length;
-    const offlineish = (turn && turn.src === 'offline') || /오프라인|API 키|키를 넣|모델을 (받|내려)|Failed to fetch/i.test(reply);
+    const callsAll = ((turn && turn.calls) || []);
+    const noCalls = callsAll.filter(c => c && c.ok).length === 0;
+    const offlineish = (turn && (turn.src === 'offline' || turn.src === 'error')) || /오프라인|API 키|키를 넣|모델을 (받|내려)|Failed to fetch|일일 한도/i.test(reply);
     if (noCalls && offlineish) {
-      t.error = 'AI 호출 실패: ' + String(reply).slice(0, 120);
-      t.retryAfter = Date.now() + 20000;
-      WORK_LAST.err = t.error;
+      noteFailure(t, String(reply).slice(0, 300));
+      t.retryAfter = t.retryAfter || (Date.now() + 20000);
       try { WORLD.log.push({ tool: 'auto_work', ok: false, at: nowHM(), agent: a.name, args: { task: t.title }, msg: t.error }); } catch (e2) {}
       try { saveOfficeState(); } catch (e2) {}
       return;
@@ -4221,25 +4271,7 @@ async function runJob(a, t) {
     try { saveChats(); saveOfficeState(); saveAgents(); } catch (e) {}
     try { if (typeof dashRender === 'function' && document.getElementById('mDash') && document.getElementById('mDash').classList.contains('show')) dashRender(); } catch (e) {}
   } catch (e) {
-    t.error = String((e && e.message) || e).slice(0, 200);
-    t.lastAt = Date.now();
-    const msg = String(t.error || '');
-    if (/429|한도|rate.?limit|너무 많/i.test(msg)) {
-      t.error = '요청 한도 초과 · 잠시 후 자동 재시도';
-      t.retryAfter = Date.now() + 45000;
-    } else if (/402|크레딧|credit|insufficient|결제/i.test(msg)) {
-      t.error = 'OpenRouter 크레딧 부족 · 충전이 필요해요';
-    } else if (/401|403|unauthorized|invalid.*key|키/i.test(msg)) {
-      t.error = 'API 키 오류 · 설정에서 키를 확인하세요';
-    } else {
-      t.failCount = (t.failCount || 0) + 1;
-    }
-    if (t.failCount >= PAR_MAX_FAILS) {
-      t.done = true; t.doneAt = Date.now();
-      t.result = '자동 중단(' + t.failCount + '회 실패): ' + t.error;
-      try { a.state = 'idle'; } catch (e3) {}
-    }
-    WORK_LAST.err = t.error;
+    noteFailure(t, (e && e.message) || e);
     try { WORLD.log.push({ tool: 'auto_work', ok: false, at: nowHM(), agent: a.name, args: { task: t.title }, msg: '실패: ' + t.error }); } catch (e2) {}
   } finally {
     t.running = false;
@@ -4270,6 +4302,32 @@ function releaseHungJobs() {
       WORLD.log.push({ tool: 'auto_work', ok: false, at: nowHM(), args: { task: id }, msg: '응답 시간 초과 → 작업 회수' });
     } catch (e) {}
   });
+}
+
+function noteFailure(t, msg) {
+  const m = String(msg || '');
+  t.error = m.slice(0, 200);
+  t.lastAt = Date.now();
+  if (/free-models-per-day|FREE_LIMIT|무료 모델 일일|일일 한도/i.test(m)) {
+    const until = (typeof window.__nextUtcMidnight === 'function') ? window.__nextUtcMidnight() : (Date.now() + 3600000);
+    t.error = 'OpenRouter 무료 모델 일일 한도 소진 · ' + new Date(until + 9 * 3600000).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) + '(KST) 이후 자동 재개';
+    t.retryAfter = until;
+  } else if (/429|한도|rate.?limit|너무 많/i.test(m)) {
+    t.error = '요청 한도 초과 · 잠시 후 자동 재시도';
+    t.retryAfter = Date.now() + 45000;
+  } else if (/402|크레딧|credit|insufficient|결제/i.test(m)) {
+    t.error = 'OpenRouter 크레딧 부족 · 충전이 필요해요';
+  } else if (/401|403|unauthorized|invalid.*key|키/i.test(m)) {
+    t.error = 'API 키 오류 · 설정에서 키를 확인하세요';
+  } else {
+    t.failCount = (t.failCount || 0) + 1;
+  }
+  if ((t.failCount || 0) >= PAR_MAX_FAILS) {
+    t.done = true; t.doneAt = Date.now();
+    t.result = '자동 중단(' + t.failCount + '회 실패): ' + t.error;
+  }
+  WORK_LAST.err = t.error;
+  return t.error;
 }
 
 function workTick() {
