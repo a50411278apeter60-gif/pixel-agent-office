@@ -700,6 +700,7 @@ class Agent{
     this.walkPhase=0; this.facing=1; this.typePhase=0;
     this.bubble=''; this.bubbleT=0; this.thinking=false; this.unread=false;
     this.history=[]; this.blink=0; this.blinkWait=1+Math.random()*4;
+    this.act={at:0, tool:'', busy:false, src:''};   /* 실제 활동 기록 (시뮬레이션 아님) */
     this.direction='down'; this.walkFrame=0;
   }
   get name(){ return this.look.name; }
@@ -712,11 +713,17 @@ class Agent{
   get acc(){ return (this.look.acc||0)%ACC.length; }
   get hs(){ return (this.look.hair_style||0)%HAIR_STYLE.length; }
   get outfit(){ return (this.look.outfit||0)%OUTFIT.length; }
-  stateLabel(){
-    return {work:'책상에서 코딩 중',walk:'사무실을 걷는 중',coffee:'커피 브레이크 중',
-      meeting:'회의 중',idle:'멍때리는 중',chat:'대화 중',
-      sofa:'소파에 누워 쉬는 중',sleep:'자는 중'}[this.state]||'일하는 중';
+  /* 실제 상태: 응답 생성/도구 실행/배정된 업무/대화 를 우선으로 판단 */
+  realState(){
+    if(this.thinking) return {k:'think', label:'응답 생성 중'};
+    if(this.act && this.act.busy) return {k:'tool', label:'도구 실행 중'};
+    const open=(WORLD.tasks||[]).filter(t=>t.owner===this.name && !t.done);
+    if(open.length) return {k:'task', label:`작업 중 ${open.length}건`, task:open[0].title};
+    if(this.state==='chat') return {k:'chat', label:'대화 중'};
+    if(this.state==='rest'||this.state==='sofa'||this.state==='sleep') return {k:'rest', label:'휴식'};
+    return {k:'idle', label:'대기'};
   }
+  stateLabel(){ return this.realState().label; }
   say(t,sec=6){ this.bubble=t; this.bubbleT=sec; }
   get lying(){ return (this.pose==='lie'||this.pose==='sleep') && this.path.length===0; }
   goTo(tile,state){
@@ -1970,7 +1977,8 @@ async function send(){
   $('inp').value=''; $('send').disabled=true;
   const att=ATT.slice(); ATT=[]; attChips();
   const label=txt||(att.length?`(첨부 ${att.length}개)`:'');
-  a.history.push({role:'user',content:label,att});
+  a.history.push({role:'user',content:label,att,at:Date.now()});
+  a.act={...a.act, at:Date.now()};
   a.thinking=true; renderLog();
   let text='', src='offline';
   aiLog({ok:true,provider:loadAI().provider||'embedded',model:loadAI().model||'(기본)',detail:'채팅 전송: '+label.slice(0,30)});
@@ -1983,7 +1991,8 @@ async function send(){
     text=r.text; src=r.src;
   }
   a.thinking=false; $('send').disabled=false;
-  a.history.push({role:'assistant',content:text});
+  a.history.push({role:'assistant',content:text,at:Date.now()});
+  a.act={at:Date.now(), tool:a.act.tool, busy:false, src};
   try{ saveChats(); saveOfficeState(); saveAgents(); }catch(e){}
   a.say(text,Math.max(5,Math.min(11,text.length/9)));
   setBadge(src);
@@ -2113,13 +2122,15 @@ function dashRow(a){
   const done=(WORLD.tasks||[]).filter(t=>t.owner===a.name && t.done);
   const cur=open[0]?open[0].title:'—';
   const last=[...(a.history||[])].reverse().find(m=>m.role==='assistant');
-  const lastT=last&&last.at?new Date(last.at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'}):'—';
-  const st=a.state==='work'?'work':(a.state==='chat'?'chat':(a.state==='rest'?'rest':'idle'));
-  const pct=open.length?Math.round(100*Math.max(0,Math.min(1,(a.timer||0)/9))):(done.length?100:0);
+  const lastT=(a.act&&a.act.at)?new Date(a.act.at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'}):'—';
+  const rs=a.realState();
+  const st=rs.k==='think'||rs.k==='tool'||rs.k==='task'?'work':(rs.k==='chat'?'chat':(rs.k==='rest'?'rest':'idle'));
+  const pct=open.length?Math.max(8,Math.round(100*done.length/Math.max(1,done.length+open.length))):(done.length?100:0);
   const myLogs=(WORLD.log||[]).filter(c=>c.agent===a.name);
   const lastTool=myLogs.length?(`${myLogs[myLogs.length-1].tool}${myLogs[myLogs.length-1].ok?'':'⚠'}`):'—';
-  return {name:a.name, role:a.role, state:st, cur, open:open.length, done:done.length, lastT,
-          thinking:!!a.thinking, pct, tools:myLogs.length, lastTool};
+  return {name:a.name, role:a.role, state:st, stateLabel:rs.label, cur:rs.task||cur, open:open.length,
+          done:done.length, lastT, thinking:!!a.thinking, pct, tools:myLogs.length,
+          lastTool, src:a.act&&a.act.src?a.act.src:'—'};
 }
 
 function dashRender(){
@@ -2137,17 +2148,17 @@ function dashRender(){
       <div style="display:flex;align-items:center;gap:6px">
         <b style="font-size:13px">${r.name}</b>
         <span style="font-size:10px;color:#8fa2ba">${r.role}</span>
-        <span style="margin-left:auto;font-size:10px;color:${col};font-weight:700">${DASH_LABEL[r.state]||r.state}</span>
+        <span style="margin-left:auto;font-size:10px;color:${col};font-weight:700">${r.stateLabel}</span>
       </div>
       <div style="font-size:11px;color:#c8d6e6;margin:6px 0 4px;min-height:26px">${r.cur.length>46?r.cur.slice(0,46)+'…':r.cur}</div>
       <div style="height:5px;background:#26314a;border-radius:3px;overflow:hidden">
         <div style="height:5px;width:${r.pct}%;background:${col}"></div></div>
       <div style="display:flex;gap:8px;font-size:10px;color:#8fa2ba;margin-top:6px">
         <span>진행 ${r.open}</span><span>완료 ${r.done}</span>
-        <span style="margin-left:auto">${r.thinking?'응답 생성 중…':'마지막 '+r.lastT}</span>
+        <span style="margin-left:auto">${r.thinking?'응답 생성 중…':'최근 활동 '+r.lastT}</span>
       </div>
       <div style="font-size:10px;color:#8fa2ba;margin-top:4px;border-top:1px solid #26314a;padding-top:4px">
-        🛠 ${r.tools}회 · 최근 ${r.lastTool}</div></div>`;
+        🛠 ${r.tools}회 · 최근 ${r.lastTool} · AI ${r.src}</div></div>`;
   }).join('') + (function(){
     const doneList=(WORLD.tasks||[]).filter(t=>t.done).slice(-8).reverse();
     const rows2=doneList.map(t=>`<div style="background:#16202f;border:1px solid #2b3a52;border-radius:8px;padding:8px">

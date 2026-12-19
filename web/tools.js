@@ -798,6 +798,7 @@ function execTool(a, name, args) {
     return res.then(r => {
       const c = { tool: name, ok: !!(r && r.ok), msg: (r && r.msg) || '완료했어요.', at, agent: a.name, args: clean };
       WORLD.log.push(c); if (WORLD.log.length > 200) WORLD.log.splice(0, 100);
+      a.act = { at: Date.now(), tool: name, busy: false, src: (typeof loadAI==='function'?(loadAI().provider||'embedded'):'') };
       WORLD.notice = (c.ok ? '✅ ' : '⚠️ ') + c.msg; WORLD.noticeT = 4;
       return c;
     });
@@ -805,6 +806,7 @@ function execTool(a, name, args) {
   res = res || { ok: true, msg: '완료했어요.' };
   const c = { tool: name, ok: !!res.ok, msg: res.msg || '완료했어요.', at, agent: a.name, args: clean };
   WORLD.log.push(c); if (WORLD.log.length > 200) WORLD.log.splice(0, 100);
+  a.act = { at: Date.now(), tool: name, busy: false, src: (typeof loadAI==='function'?(loadAI().provider||'embedded'):'') };
   WORLD.notice = (c.ok ? '✅ ' : '⚠️ ') + c.msg; WORLD.noticeT = 4;
   return c;
 }
@@ -966,12 +968,6 @@ function initWorld() {
     if (Array.isArray(saved.notes)) WORLD.notes = saved.notes;
     if (Array.isArray(saved.meetings)) WORLD.meetings = saved.meetings;
     if (typeof saved.coffee === 'number') WORLD.coffee = saved.coffee;
-  } else if (!WORLD.tasks.length) {  /* 저장된 업무가 있으면 덮어쓰지 않는다 */
-    WORLD.tasks = [
-      { id: WORLD.taskNo++, title: '로그인 리팩터링', priority: '높음', owner: agents[0].name, done: false },
-      { id: WORLD.taskNo++, title: '모바일 레이아웃 QA', priority: '보통', owner: agents[1 % agents.length].name, done: false },
-      { id: WORLD.taskNo++, title: '결제 웹훅 재시도', priority: '긴급', owner: agents[2 % agents.length].name, done: false }
-    ];
   }
   WORLD.builds.push({ no: WORLD.buildNo, ok: true, tests: 42, fail: 0, at: nowHM(), by: 'CI' });
 }
