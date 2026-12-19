@@ -23,6 +23,8 @@ import android.webkit.WebViewClient;
  * 앱이 로컬 모델을 직접 띄울 수 있다(외부 서버 불필요).
  */
 public class MainActivity extends Activity {
+    private android.webkit.ValueCallback<android.net.Uri[]> filePathCallback;
+    private static final int FILE_REQ = 4321;
 
     private WebView web;
     private LocalServer server;
@@ -147,7 +149,26 @@ public class MainActivity extends Activity {
         installCrashGuard();
         termux = new TermuxBridge(getApplicationContext());
         /* prompt()/alert()/console 이 WebView 에서도 동작하도록 */
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView v,
+                    android.webkit.ValueCallback<android.net.Uri[]> cb,
+                    FileChooserParams params) {
+                if (filePathCallback != null) { filePathCallback.onReceiveValue(null); }
+                filePathCallback = cb;
+                try {
+                    android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT);
+                    i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    i.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    startActivityForResult(android.content.Intent.createChooser(i, "파일 선택"), FILE_REQ);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    return false;
+                }
+            }
+        });
         web.addJavascriptInterface(new Bridge(), "PAO");
         setContentView(web);
 
@@ -189,6 +210,18 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        if (requestCode == FILE_REQ) {
+            if (filePathCallback != null) {
+                filePathCallback.onReceiveValue(
+                    android.webkit.WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+                filePathCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
     public void onBackPressed() {
         finish();
     }

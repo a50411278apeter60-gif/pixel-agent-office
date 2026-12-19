@@ -3678,6 +3678,25 @@ try {
   updateBoard();
 } catch (e) { /* 헤드리스 환경 */ }
 
+/* ---------- 저장된 예전 데모 업무 제거 (복원 이후 실행) ---------- */
+function purgeDemoTasks() {
+  try {
+    const LEGACY_DEMO_TASKS = ['로그인 리팩터링', '모바일 레이아웃 QA', '결제 웹훅 재시도'];
+    const isDemo = t => t && LEGACY_DEMO_TASKS.includes(t.title) && !t.by && !t.kind && !t.result;
+    const before = (WORLD.tasks || []).length;
+    WORLD.tasks = (WORLD.tasks || []).filter(t => !isDemo(t));
+    if (typeof agents !== 'undefined') agents.forEach(a => { if (Array.isArray(a.tasks)) a.tasks = a.tasks.filter(t => !isDemo(t)); });
+    if (WORLD.tasks.length !== before) { try { saveOfficeState(); } catch (e) {} try { buildRoster(); } catch (e) {} }
+    if (typeof agents !== 'undefined') agents.forEach(a => {
+      if (!a.act || !a.act.at) {
+        const last = (a.history || []).slice().reverse().find(m => m && m.at);
+        a.act = { at: last ? last.at : 0, tool: '', busy: false, src: (loadAI().provider || '') };
+      }
+    });
+  } catch (e) {}
+}
+window.addEventListener('load', () => { setTimeout(purgeDemoTasks, 300); setTimeout(purgeDemoTasks, 1500); });
+
 /* ---------- 저장된 예전 데모 업무 제거 + 실제 활동 시각 복원 ---------- */
 try {
   const LEGACY_DEMO_TASKS = ['로그인 리팩터링', '모바일 레이아웃 QA', '결제 웹훅 재시도'];
@@ -3736,8 +3755,31 @@ try {
     const _dashRender = dashRender;
     dashRender = function () {
       const r = _dashRender.apply(this, arguments);
-      try { appendToolAccordions(); } catch (e) {}
+      try { purgeDemoTasks(); appendToolAccordions(); } catch (e) {}
       return r;
+    };
+  }
+} catch (e) {}
+
+/* ---------- 말로만 배분하고 끝낸 경우 실제 배정 도구를 강제 실행 ---------- */
+try {
+  if (typeof runToolsTurn === 'function') {
+    const _rtt = runToolsTurn;
+    runToolsTurn = async function (a, text, att) {
+      const out = await _rtt(a, text, att);
+      try {
+        const said = (out && out.reply) || '';
+        const claimed = /맡겼|맡기|배분|배정|지시했|지시를|할당|분담|나눠\s*줬|전달했/.test(said);
+        const noCalls = !(out && out.calls && out.calls.length);
+        if (claimed && noCalls) {
+          const r = await execTool(a, 'dispatch_orders', { goal: text });
+          if (r && r.ok) {
+            out.calls = [r];
+            out.reply = composeReply([r]) + ' ' + said;
+          }
+        }
+      } catch (e) {}
+      return out;
     };
   }
 } catch (e) {}
