@@ -112,7 +112,7 @@ def _openai_chat(base_url: str, model: str, messages: list[dict],
     if extra_headers:
         headers.update(extra_headers)
     payload = {"model": model, "messages": messages, "temperature": 0.85,
-               "max_tokens": 260, "stream": False}
+               "max_tokens": 900, "stream": False}
     url = base_url.rstrip("/") + "/v1/chat/completions"
     try:
         obj = _post_json(url, payload, headers, timeout)
@@ -138,7 +138,14 @@ def _content_of(obj: dict) -> str | None:
     if isinstance(c, list):
         c = "".join(str(x.get("text", "")) for x in c if isinstance(x, dict))
     c = (c or "").strip()
-    return c or None
+    if c:
+        return c
+    # 추론(reasoning)만 오고 본문이 빈 경우
+    r = (msg.get("reasoning") or msg.get("reasoning_content") or "").strip()
+    if r:
+        lines = [x for x in r.splitlines() if x.strip()]
+        return (lines[-1] if lines else r)[:400]
+    return None
 
 
 # -------------------------------------------------------------- Ollama ----
@@ -205,7 +212,7 @@ def _gemini(cfg: dict, messages: list[dict]) -> str | None:
         contents.append({"role": "user" if m["role"] == "user" else "model",
                          "parts": [{"text": m["content"]}]})
     payload = {"contents": contents,
-               "generationConfig": {"temperature": 0.85, "maxOutputTokens": 260}}
+               "generationConfig": {"temperature": 0.85, "maxOutputTokens": 900}}
     if sys_txt:
         payload["systemInstruction"] = {"parts": [{"text": sys_txt}]}
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
