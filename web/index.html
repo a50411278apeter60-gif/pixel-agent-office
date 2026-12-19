@@ -328,6 +328,7 @@
     </div>
     <div class="foot">
       <button id="aTest">연결 테스트</button>
+      <button id="aDiag">진단</button>
       <button class="primary" id="aDone">완료</button>
     </div>
   </div>
@@ -1776,11 +1777,15 @@ function embUI(){
 async function askAI(msgs,userText){
   const cfg=loadAI();
   const prov=cfg.provider||'embedded';
+  aiLog({ok:true,provider:prov,model:cfg.model||'(기본)',detail:'요청 시작'+(prov!=='embedded'&&!cfg.key?' · 키 없음':'')});
 
   if(prov==='embedded'||prov==='auto'){
     const t=await embChat(msgs);
-    if(t) return {text:t,src:'내장 '+embName()};
-    if(prov==='embedded') return {text:offlineReply(userText),src:'offline'};
+    if(t){ aiLog({ok:true,provider:'embedded',model:embName(),detail:'내장 모델 응답 '+String(t).slice(0,40)}); return {text:t,src:'내장 '+embName()}; }
+    if(prov==='embedded'){
+      aiLog({ok:false,provider:'embedded',model:embName(),detail:'내장 모델이 응답하지 않음 → 오프라인 답변 ('+EMB.msg+')'});
+      return {text:offlineReply(userText),src:'offline'};
+    }
   }
 
   let order=['ollama','lmstudio','llamacpp','groq','gemini','openrouter'];
@@ -1924,6 +1929,7 @@ async function send(){
   a.history.push({role:'user',content:label,att});
   a.thinking=true; renderLog();
   let text='', src='offline';
+  aiLog({ok:true,provider:loadAI().provider||'embedded',model:loadAI().model||'(기본)',detail:'채팅 전송: '+label.slice(0,30)});
   try{
     const turn=await runToolsTurn(a,label,att);
     text=turn.reply; src=turn.src;
@@ -2047,11 +2053,45 @@ function openAI(){
 $('btnAI').onclick=openAI;
 $('embGo').onclick=()=>{ const c=loadAI(); c.provider='embedded'; saveAI(c); embStart(); };
 $('embStop').onclick=embStop;
-$('aClose').onclick=()=>$('mAI').classList.remove('show');
+function savePanelAI(quiet){
+  try{
+    saveAI({...loadAI(),provider:$('aProvider').value,model:$('aModel').value.trim(),key:$('aKey').value.trim()});
+    if(!quiet) toast('AI 설정을 저장했습니다');
+    const c=loadAI();
+    $('aiStatus').innerHTML=`<span class="sub">채팅 사용 설정: ${c.provider}${c.key?' · 키 저장됨':' · 키 없음'}</span>`;
+  }catch(e){}
+}
+$('aProvider').onchange=()=>savePanelAI(true);
+$('aModel').oninput=()=>savePanelAI(true);
+$('aKey').oninput=()=>savePanelAI(true);
+$('aClose').onclick=()=>{ savePanelAI(true); $('mAI').classList.remove('show'); };
 $('aDone').onclick=()=>{
   saveAI({...loadAI(),provider:$('aProvider').value,model:$('aModel').value.trim(),key:$('aKey').value.trim()});
   $('mAI').classList.remove('show');
   toast('AI 설정을 저장했습니다');
+};
+$('aDiag').onclick=async()=>{
+  savePanelAI(true);
+  const c=loadAI();
+  $('aiStatus').textContent='진단 중...';
+  const info=`provider=${c.provider} · model=${c.model||'(기본)'} · key=${c.key?('있음('+c.key.length+'자)'):'없음'}`;
+  if(!c.key){
+    $('aiStatus').innerHTML=`<span class="bad">${info} → 키가 없어 요청을 보낼 수 없습니다</span>`;
+    aiLog({ok:false,provider:c.provider,model:c.model||'',detail:'진단: 키 없음'});
+    renderAiLog(); return;
+  }
+  try{
+    const d=await postJSON('https://openrouter.ai/api/v1/chat/completions',
+      {model:c.model||'openrouter/auto',messages:[{role:'user',content:'핑'}],max_tokens:8,stream:false},
+      {Authorization:'Bearer '+c.key,'HTTP-Referer':'https://base44.com','X-Title':'Pixel Agent Office'});
+    const t=contentOf(d)||'(빈 응답)';
+    $('aiStatus').innerHTML=`<span class="ok">${info} → 성공: ${t.slice(0,40)}</span>`;
+    aiLog({ok:true,provider:'openrouter',model:c.model||'openrouter/auto',detail:'진단 성공: '+t.slice(0,50)});
+  }catch(e){
+    $('aiStatus').innerHTML=`<span class="bad">${info} → 실패: ${String(e.message||e).slice(0,140)}</span>`;
+    aiLog({ok:false,provider:'openrouter',model:c.model||'openrouter/auto',detail:'진단 실패: '+String(e.message||e).slice(0,140)});
+  }
+  renderAiLog();
 };
 $('aTest').onclick=async()=>{
   saveAI({...loadAI(),provider:$('aProvider').value,model:$('aModel').value.trim(),key:$('aKey').value.trim()});

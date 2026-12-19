@@ -511,6 +511,13 @@ class AISettingsPanel:
         mid = self.cfg.get("local_model") or local_llm.DEFAULT_MODEL
         return mid if mid in local_llm.MODELS else local_llm.DEFAULT_MODEL
 
+    def _save_now(self):
+        """패널에서 바꾼 값을 바로 저장한다 (닫기만 해도 유지)."""
+        try:
+            st.save(self.cfg)
+        except Exception:
+            pass
+
     def cycle_provider(self, d: int):
         ids = st.PROVIDER_IDS
         i = ids.index(self.provider()) if self.provider() in ids else 0
@@ -520,6 +527,11 @@ class AISettingsPanel:
         st.save(self.cfg)
 
     def handle_key(self, event):
+        if self.focus:
+            try:
+                st.save(self.cfg)
+            except Exception:
+                pass
         if event.key == pygame.K_ESCAPE:
             st.save(self.cfg)
             return "close"

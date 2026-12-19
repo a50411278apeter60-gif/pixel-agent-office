@@ -254,6 +254,7 @@ def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) 
     cfg = st.load()
     choice = (cfg.get("provider") or "embedded").lower()
 
+    _log_ai(True, choice, (cfg.get("model") or "").strip(), "요청 시작")
     # 1) 내장 모델 (기본)
     if choice in ("embedded", "auto"):
         if not local_llm.is_ready():
@@ -261,7 +262,9 @@ def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) 
         text = local_llm.chat(messages, wait=wait)
         if text:
             _last_source = local_llm.source_label()
+            _log_ai(True, "embedded", _last_source, "내장 모델 응답 " + text[:40])
             return text, _last_source
+        _log_ai(False, "embedded", _last_source, "내장 모델 응답 없음: " + str(local_llm.status().get("message", ""))[:80])
         if choice == "embedded":
             _last_source = "offline"
             return (_offline_reply(fallback_user_text or
