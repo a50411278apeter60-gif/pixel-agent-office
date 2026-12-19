@@ -3819,9 +3819,10 @@ function appendToolAccordions() {
   const pb = document.getElementById('pendBox');
   if (pb) {
     const n = RETRY.length;
-    pb.innerHTML = n
-      ? `⏳ 재연결 대기 ${n}건 <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">지금 재시도</button>`
-      : (navigator.onLine ? '' : '⚠️ 오프라인 · 재연결되면 자동으로 이어서 작업합니다');
+    const par = (typeof parCount === 'function') ? parCount() : 0;
+    const pmax = (typeof parMax === 'function') ? parMax() : 0;
+    const parTxt = par ? `⚙️ 병렬 작업 ${par}/${pmax}` : '';
+    pb.innerHTML = [n ? `⏳ 재연결 대기 ${n}건 <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">지금 재시도</button>` : '', parTxt, (navigator.onLine ? '' : '⚠️ 오프라인 · 재연결되면 자동으로 이어서 작업합니다')].filter(Boolean).join(' · ');
     const btn = document.getElementById('pendNow');
     if (btn) btn.onclick = () => { try { window.__resumeAfterReconnect(); } catch (e) {} };
   }
@@ -4006,6 +4007,102 @@ function autoResumeOnLoad() {
   } catch (e) {}
 }
 window.addEventListener('load', autoResumeOnLoad);
+
+/* ================= 백그라운드 병렬 작업 실행기 ================= */
+const PAR_ACTIVE = {};           /* taskId -> 시작시각 */
+const PAR_LIMIT_REMOTE = 3;      /* 클라우드 모델: 3개 동시 */
+const PAR_LIMIT_LOCAL = 1;       /* 내장 모델: 램 보호 1개 */
+const PAR_TURN_LIMIT = 6;        /* 한 업무당 최대 작업 턴 */
+
+function parMax() {
+  try { const p = (loadAI().provider || 'embedded'); return p === 'embedded' ? PAR_LIMIT_LOCAL : PAR_LIMIT_REMOTE; } catch (e) { return PAR_LIMIT_REMOTE; }
+}
+function parCount() { return Object.keys(PAR_ACTIVE).length; }
+
+function resetStaleRunning() {
+  try {
+    const now = Date.now();
+    const fix = t => { if (t && t.running && now - (t.lastAt || t.startedAt || 0) > 120000) t.running = false; };
+    (WORLD.tasks || []).forEach(fix);
+    if (typeof agents !== 'undefined') agents.forEach(a => (a.tasks || []).forEach(fix));
+  } catch (e) {}
+}
+
+function pickJob() {
+  if (typeof agents === 'undefined') return null;
+  for (const a of agents) {
+    if (a.thinking) continue;
+    const list = a.tasks || [];
+    for (const t of list) {
+      if (!t || t.done) continue;
+      if (PAR_ACTIVE[t.id]) continue;
+      if (t.running && Date.now() - (t.lastAt || t.startedAt || 0) < 120000) continue;
+      return { a, t };
+    }
+  }
+  return null;
+}
+
+async function runJob(a, t) {
+  PAR_ACTIVE[t.id] = Date.now();
+  t.running = true; t.startedAt = t.startedAt || Date.now(); t.lastAt = Date.now();
+  t.turns = t.turns || 0;
+  try { a.state = 'work'; a.pose = 'sit'; a.timer = 9; a.paused = false; } catch (e) {}
+  try { a.say(String('작업 중: ' + t.title).slice(0, 28), 6); } catch (e) {}
+  try {
+    const brief = t.desc || t.title;
+    const prompt = '다음 지시서를 지금 실제로 수행해. 반드시 도구를 사용하고, 끝나면 complete_task로 결과를 보고해.\n\n' + brief;
+    const turn = await runToolsTurn(a, prompt, []);
+    let reply = (turn && turn.reply) || '';
+    try {
+      if (window.__ensureToolUse) {
+        const fx = await window.__ensureToolUse(a, brief, reply, (turn && turn.calls) || []);
+        reply = fx.reply || reply;
+      }
+    } catch (e) {}
+    t.turns += 1;
+    t.lastAt = Date.now();
+    t.progress = Math.min(100, Math.round((t.turns / 3) * 100));
+    a.history.push({ role: 'user', content: '(자동 작업) ' + t.title, at: Date.now() });
+    a.history.push({ role: 'assistant', content: reply, at: Date.now() });
+    a.act = { at: Date.now(), tool: ((turn && turn.calls && turn.calls[0] && turn.calls[0].tool) || ''), busy: false, src: (turn && turn.src) || '' };
+    const doneCall = ((turn && turn.calls) || []).some(c => c && /complete_task|finish_task/.test(c.tool || ''));
+    const doneText = /완료|끝냈|마쳤|다 했|완성했/i.test(reply);
+    if (doneCall || doneText || t.turns >= PAR_TURN_LIMIT) {
+      t.done = true; t.doneAt = Date.now(); t.result = String(reply).slice(0, 400); t.progress = 100;
+      try { a.state = 'idle'; } catch (e) {}
+      try { if (typeof notifyWork === 'function') notifyWork(t); } catch (e) {}
+    }
+    try { saveChats(); saveOfficeState(); saveAgents(); } catch (e) {}
+    try { if (typeof dashRender === 'function' && document.getElementById('mDash') && document.getElementById('mDash').classList.contains('show')) dashRender(); } catch (e) {}
+  } catch (e) {
+    t.error = String((e && e.message) || e).slice(0, 200);
+    t.lastAt = Date.now();
+  } finally {
+    t.running = false;
+    delete PAR_ACTIVE[t.id];
+  }
+}
+
+function workTick() {
+  try {
+    if (!navigator.onLine) return;
+    const max = parMax();
+    let guard = 0;
+    while (parCount() < max && guard++ < 10) {
+      const job = pickJob();
+      if (!job) break;
+      runJob(job.a, job.t);   /* await 하지 않음 → 병렬 실행 */
+    }
+  } catch (e) {}
+}
+window.__workTick = workTick;
+window.__parCount = parCount;
+setInterval(workTick, 3000);
+window.addEventListener('load', () => { setTimeout(() => { try { resetStaleRunning(); workTick(); } catch (e) {} }, 2500); });
+
+/* 기존 순차 재개는 병렬 실행기로 위임 */
+resumeOpenTasks = async function () { workTick(); return 0; };
 </script>
 </body>
 </html>
