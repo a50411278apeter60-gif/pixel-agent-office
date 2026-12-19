@@ -104,7 +104,8 @@ def _post_json(url: str, payload: dict, headers: dict | None = None, timeout: fl
 
 
 def _openai_chat(base_url: str, model: str, messages: list[dict],
-                 api_key: str = "", timeout: float = 30, extra_headers: dict | None = None) -> str | None:
+                 api_key: str = "", timeout: float = 30, extra_headers: dict | None = None,
+                 max_tokens: int = 4096) -> str | None:
     """OpenAI 호환 /chat/completions 호출 (LM Studio, llama.cpp, Groq, OpenRouter 공용)."""
     headers = {"Content-Type": "application/json"}
     if api_key:
@@ -112,7 +113,7 @@ def _openai_chat(base_url: str, model: str, messages: list[dict],
     if extra_headers:
         headers.update(extra_headers)
     payload = {"model": model, "messages": messages, "temperature": 0.85,
-               "max_tokens": 900, "stream": False}
+               "max_tokens": max_tokens, "stream": False}
     url = base_url.rstrip("/") + "/v1/chat/completions"
     try:
         obj = _post_json(url, payload, headers, timeout)
@@ -212,7 +213,7 @@ def _gemini(cfg: dict, messages: list[dict]) -> str | None:
         contents.append({"role": "user" if m["role"] == "user" else "model",
                          "parts": [{"text": m["content"]}]})
     payload = {"contents": contents,
-               "generationConfig": {"temperature": 0.85, "maxOutputTokens": 900}}
+               "generationConfig": {"temperature": 0.85, "maxOutputTokens": 8192}}
     if sys_txt:
         payload["systemInstruction"] = {"parts": [{"text": sys_txt}]}
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -296,12 +297,12 @@ def ask(messages: list[dict], fallback_user_text: str = "", wait: float = 30.0) 
                     _last_source = f"ollama · {model}"
         elif prov == "lmstudio":
             model = (cfg.get("model") or "").strip() or "local-model"
-            text = _openai_chat(cfg["lmstudio_url"], model, messages, timeout=cfg["timeout"])
+            text = _openai_chat(cfg["lmstudio_url"], model, messages, timeout=cfg["timeout"], max_tokens=320)
             if text:
                 _last_source = f"lmstudio · {model}"
         elif prov == "llamacpp":
             model = (cfg.get("model") or "").strip() or "local-model"
-            text = _openai_chat(cfg["llamacpp_url"], model, messages, timeout=cfg["timeout"])
+            text = _openai_chat(cfg["llamacpp_url"], model, messages, timeout=cfg["timeout"], max_tokens=320)
             if text:
                 _last_source = f"llama.cpp · {model}"
         elif prov == "groq":
