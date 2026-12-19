@@ -2095,6 +2095,13 @@ async function send(){
     }
   }catch(e){}
   (turnCalls||[]).forEach(c=>a.history.push({role:'tool',content:`${c.tool} → ${c.ok?'성공':'실패'}: ${c.msg}`}));
+  /* 끊김으로 실패한 질문은 대기열에 넣고 재연결 시 자동 재시도 */
+  try{
+    const netBad = !navigator.onLine || (typeof isNetworkError==='function' && isNetworkError(text)) || src==='offline';
+    if(netBad && (!navigator.onLine || /Failed to fetch|NetworkError|net::|ERR_|timeout|오프라인|offline/i.test(text||''))){
+      if(typeof queueRetry==='function') queueRetry(a.name, label, att);
+    }
+  }catch(e){}
   a.thinking=false; $('send').disabled=false;
   a.history.push({role:'assistant',content:text,at:Date.now()});
   a.act={at:Date.now(), tool:a.act.tool, busy:false, src};

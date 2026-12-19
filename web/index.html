@@ -2095,6 +2095,13 @@ async function send(){
     }
   }catch(e){}
   (turnCalls||[]).forEach(c=>a.history.push({role:'tool',content:`${c.tool} → ${c.ok?'성공':'실패'}: ${c.msg}`}));
+  /* 끊김으로 실패한 질문은 대기열에 넣고 재연결 시 자동 재시도 */
+  try{
+    const netBad = !navigator.onLine || (typeof isNetworkError==='function' && isNetworkError(text)) || src==='offline';
+    if(netBad && (!navigator.onLine || /Failed to fetch|NetworkError|net::|ERR_|timeout|오프라인|offline/i.test(text||''))){
+      if(typeof queueRetry==='function') queueRetry(a.name, label, att);
+    }
+  }catch(e){}
   a.thinking=false; $('send').disabled=false;
   a.history.push({role:'assistant',content:text,at:Date.now()});
   a.act={at:Date.now(), tool:a.act.tool, busy:false, src};
@@ -3774,6 +3781,12 @@ function escH(v) {
   return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+let ACC_OPEN = {};
+try { ACC_OPEN = JSON.parse(storeGet('accopen') || '{}') || {}; } catch (e) { ACC_OPEN = {}; }
+function accSave(name, open) {
+  ACC_OPEN[name] = !!open;
+  try { storeSet('accopen', JSON.stringify(ACC_OPEN)); } catch (e) {}
+}
 function toolAccordions() {
   const logs = (typeof WORLD !== 'undefined' && WORLD.log) || [];
   const names = (typeof agents !== 'undefined') ? agents.map(a => a.name) : [];
@@ -3787,9 +3800,9 @@ function toolAccordions() {
         <div style="color:#8fb3d9">입력: ${escH(args).slice(0, 400)}</div>
         <div style="color:#cfe4f5">출력: ${escH(String(l.msg || '').slice(0, 400))}</div></div>`;
     }).join('') || '<div style="color:#7d8ba1;padding:4px 0">아직 도구 사용 기록이 없어요</div>';
-    return `<details style="margin-top:6px;background:#141a26;border:1px solid #263043;border-radius:8px;padding:6px 8px">
+    return `<details data-acc="${escH(name)}" ${ACC_OPEN[name] ? 'open' : ''} style="margin-top:6px;background:#141a26;border:1px solid #263043;border-radius:8px;padding:6px 8px">
       <summary style="cursor:pointer;font-size:11px;color:#dbe9f7;font-weight:700">${escH(name)} · 도구 ${mine.length}건</summary>
-      <div style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${rows}</div></details>`;
+      <div data-scroll style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${rows}</div></details>`;
   }).join('');
 }
 function appendToolAccordions() {
@@ -3800,11 +3813,29 @@ function appendToolAccordions() {
     box = document.createElement('div');
     box.id = 'toolAccBox';
     box.style.cssText = 'grid-column:1/-1;margin-top:8px';
-    box.innerHTML = '<div style="font-size:11px;color:#9fd0ff;font-weight:700;margin-bottom:2px">🛠 직원별 도구 사용 기록 (입력·출력)</div><div id="toolAccList"></div>';
+    box.innerHTML = '<div style="font-size:11px;color:#9fd0ff;font-weight:700;margin-bottom:2px">🛠 직원별 도구 사용 기록 (입력·출력)</div><div id="pendBox" style="font-size:10px;color:#ffd479;margin:2px 0 4px"></div><div id="toolAccList"></div>';
     grid.appendChild(box);
   }
+  const pb = document.getElementById('pendBox');
+  if (pb) {
+    const n = RETRY.length;
+    pb.innerHTML = n
+      ? `⏳ 재연결 대기 ${n}건 <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">지금 재시도</button>`
+      : (navigator.onLine ? '' : '⚠️ 오프라인 · 재연결되면 자동으로 이어서 작업합니다');
+    const btn = document.getElementById('pendNow');
+    if (btn) btn.onclick = () => { try { window.__resumeAfterReconnect(); } catch (e) {} };
+  }
   const list = document.getElementById('toolAccList');
-  if (list) list.innerHTML = toolAccordions();
+  if (list) {
+    const sc = list.querySelector('div[data-scroll]');
+    const keepTop = sc ? sc.scrollTop : 0;
+    list.innerHTML = toolAccordions();
+    list.querySelectorAll('details[data-acc]').forEach(d => {
+      d.addEventListener('toggle', () => accSave(d.dataset.acc, d.open));
+    });
+    const sc2 = list.querySelector('div[data-scroll]');
+    if (sc2) sc2.scrollTop = keepTop;
+  }
 }
 try {
   if (typeof dashRender === 'function') {
@@ -3882,6 +3913,99 @@ try {
     runToolsTurn.__wrapped = true;
   }
 } catch (e) {}
+
+/* ================= 재연결 자동 이어서 작업 ================= */
+const RETRY_KEY = 'airetry';
+let RETRY = [];
+try { RETRY = JSON.parse(storeGet(RETRY_KEY) || '[]') || []; } catch (e) { RETRY = []; }
+function retrySave() {
+  try { storeSet(RETRY_KEY, JSON.stringify(RETRY.slice(-40))); } catch (e) {}
+  try { if (typeof WORLD !== 'undefined') WORLD.pendingRetry = RETRY.length; } catch (e) {}
+  try { if (typeof dashRender === 'function' && document.getElementById('mDash') && document.getElementById('mDash').classList.contains('show')) dashRender(); } catch (e) {}
+}
+function queueRetry(name, text, att) {
+  RETRY.push({ name, text, att: att || [], at: Date.now() });
+  retrySave();
+  try { if (typeof toast === 'function') toast('연결이 끊겨 대기열에 넣었어요. 다시 연결되면 이어서 작업합니다.'); } catch (e) {}
+}
+function isNetworkError(txt) {
+  return /Failed to fetch|NetworkError|net::|ERR_|timeout|timed out|오프라인|offline|연결이|network/i.test(String(txt || ''));
+}
+/* 대기 중인 질문을 다시 보낸다 */
+async function flushRetries() {
+  if (!navigator.onLine || !RETRY.length) return 0;
+  const q = RETRY.slice();
+  RETRY = [];
+  retrySave();
+  let done = 0;
+  for (const it of q) {
+    const a = (typeof agents !== 'undefined') && (agents.find(x => x.name === it.name) || agents[0]);
+    if (!a) continue;
+    try {
+      const turn = await runToolsTurn(a, it.text, it.att || []);
+      let reply = turn.reply || '';
+      try { if (window.__ensureToolUse) { const fx = await window.__ensureToolUse(a, it.text, reply, turn.calls || []); reply = fx.reply || reply; } } catch (e) {}
+      a.history.push({ role: 'assistant', content: reply, at: Date.now() });
+      a.act = { at: Date.now(), tool: a.act.tool, busy: false, src: turn.src };
+      try { saveChats(); saveOfficeState(); } catch (e) {}
+      if (typeof chatOpen !== 'undefined' && chatOpen && agents[selected] === a && typeof renderLog === 'function') renderLog();
+      done++;
+    } catch (e) {
+      RETRY.push(it);
+    }
+  }
+  retrySave();
+  if (done) { try { if (typeof toast === 'function') toast(`재연결: 대기 중이던 ${done}건을 이어서 처리했어요`); } catch (e) {} }
+  return done;
+}
+/* 아직 안 끝난 업무를 직원이 이어서 진행한다 */
+let RESUMING = false;
+async function resumeOpenTasks() {
+  if (!navigator.onLine || RESUMING) return 0;
+  RESUMING = true;
+  let done = 0;
+  try {
+    const list = (typeof agents !== 'undefined') ? agents.filter(a => (a.tasks || []).some(t => !t.done)) : [];
+    for (const a of list) {
+      const t = (a.tasks || []).find(x => !x.done);
+      if (!t) continue;
+      try {
+        a.history.push({ role: 'user', content: `(재연결 자동 재개) ${t.title}`, at: Date.now() });
+        const brief = t.desc || t.title;
+        const turn = await runToolsTurn(a, `지시서를 이어서 수행해. 끝나면 complete_task로 보고해.\n\n${brief}`, []);
+        let reply = turn.reply || '';
+        try { if (window.__ensureToolUse) { const fx = await window.__ensureToolUse(a, brief, reply, turn.calls || []); reply = fx.reply || reply; } } catch (e) {}
+        a.history.push({ role: 'assistant', content: reply, at: Date.now() });
+        a.act = { at: Date.now(), tool: a.act.tool, busy: false, src: turn.src };
+        try { saveChats(); saveOfficeState(); } catch (e) {}
+        done++;
+      } catch (e) {}
+      await new Promise(r => setTimeout(r, 1200));
+    }
+  } finally { RESUMING = false; }
+  if (done) { try { if (typeof toast === 'function') toast(`재연결: 직원 ${done}명이 업무를 이어서 진행했어요`); } catch (e) {} }
+  return done;
+}
+async function resumeAfterReconnect() {
+  const a = await flushRetries();
+  const b = await resumeOpenTasks();
+  return a + b;
+}
+window.__resumeAfterReconnect = resumeAfterReconnect;
+window.addEventListener('online', () => { setTimeout(() => { resumeAfterReconnect(); }, 1500); });
+window.addEventListener('offline', () => { try { if (typeof toast === 'function') toast('인터넷이 끊겼어요. 다시 연결되면 자동으로 이어서 작업합니다.'); } catch (e) {} });
+setInterval(() => { if (navigator.onLine && RETRY.length) flushRetries(); }, 60000);
+
+/* 앱을 다시 켰을 때도 대기열·미완료 업무를 이어서 처리 */
+function autoResumeOnLoad() {
+  try {
+    if (!navigator.onLine) return;
+    if (RETRY.length) setTimeout(() => flushRetries(), 5000);
+    const pending = (typeof agents !== 'undefined') ? agents.filter(a => (a.tasks || []).some(t => !t.done)) : [];
+    if (pending.length) setTimeout(() => resumeOpenTasks(), 9000);
+  } catch (e) {}
+}
+window.addEventListener('load', autoResumeOnLoad);
 </script>
 </body>
 </html>
