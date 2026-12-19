@@ -1529,9 +1529,27 @@ function offlineReply(txt){
   if(/안녕|하이|hello|hi/i.test(txt||'')) return '안녕하세요! 오늘도 화이팅이에요 ☕';
   return OFFLINE[Math.floor(Math.random()*OFFLINE.length)];
 }
-async function postJSON(url,body,headers){
-  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',...(headers||{})},
-    body:JSON.stringify(body)});
+const NET_TIMEOUT_MS = 45000;   /* 요청이 영원히 매달리지 않도록 */
+async function fetchTO(url, opts, ms){
+  const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const to = ms || NET_TIMEOUT_MS;
+  let timer = null;
+  if (ac) timer = setTimeout(() => { try { ac.abort(); } catch (e) {} }, to);
+  try {
+    const o = Object.assign({}, opts || {}, ac ? { signal: ac.signal } : {});
+    return await fetch(url, o);
+  } catch (e) {
+    if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')))) throw new Error('요청 시간 초과(' + Math.max(1, Math.round(to / 1000)) + '초) · 네트워크 또는 제공자 응답 없음');
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+window.__fetchTO = fetchTO;
+
+async function postJSON(url,body,headers,ms){
+  const r=await fetchTO(url,{method:'POST',headers:{'Content-Type':'application/json',...(headers||{})},
+    body:JSON.stringify(body)}, ms);
   if(!r.ok){
     let t='';
     try{ t=(await r.text()).slice(0,300); }catch(e){}

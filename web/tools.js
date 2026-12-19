@@ -1641,6 +1641,7 @@ function pickJob() {
     for (const t of list) {
       if (!t || t.done) continue;
       if (PAR_ACTIVE[t.id]) continue;
+      if (t.retryAfter && Date.now() < t.retryAfter) continue;
       return { a, t };
     }
   }
@@ -1676,6 +1677,7 @@ async function runJob(a, t) {
     const offlineish = (turn && turn.src === 'offline') || /오프라인|API 키|키를 넣|모델을 (받|내려)|Failed to fetch/i.test(reply);
     if (noCalls && offlineish) {
       t.error = 'AI 호출 실패: ' + String(reply).slice(0, 120);
+      t.retryAfter = Date.now() + 20000;
       WORK_LAST.err = t.error;
       try { WORLD.log.push({ tool: 'auto_work', ok: false, at: nowHM(), agent: a.name, args: { task: t.title }, msg: t.error }); } catch (e2) {}
       try { saveOfficeState(); } catch (e2) {}
@@ -1694,6 +1696,22 @@ async function runJob(a, t) {
   } catch (e) {
     t.error = String((e && e.message) || e).slice(0, 200);
     t.lastAt = Date.now();
+    const msg = String(t.error || '');
+    if (/429|한도|rate.?limit|너무 많/i.test(msg)) {
+      t.error = '요청 한도 초과 · 잠시 후 자동 재시도';
+      t.retryAfter = Date.now() + 45000;
+    } else if (/402|크레딧|credit|insufficient|결제/i.test(msg)) {
+      t.error = 'OpenRouter 크레딧 부족 · 충전이 필요해요';
+    } else if (/401|403|unauthorized|invalid.*key|키/i.test(msg)) {
+      t.error = 'API 키 오류 · 설정에서 키를 확인하세요';
+    } else {
+      t.failCount = (t.failCount || 0) + 1;
+    }
+    if (t.failCount >= PAR_MAX_FAILS) {
+      t.done = true; t.doneAt = Date.now();
+      t.result = '자동 중단(' + t.failCount + '회 실패): ' + t.error;
+      try { a.state = 'idle'; } catch (e3) {}
+    }
     WORK_LAST.err = t.error;
     try { WORLD.log.push({ tool: 'auto_work', ok: false, at: nowHM(), agent: a.name, args: { task: t.title }, msg: '실패: ' + t.error }); } catch (e2) {}
   } finally {
@@ -1702,9 +1720,35 @@ async function runJob(a, t) {
   }
 }
 
+const PAR_MAX_RUNTIME = 200000;   /* 3분 넘게 붙잡힌 작업은 강제 회수 */
+const PAR_MAX_FAILS = 3;          /* 같은 업무 3회 실패하면 자동 중단 */
+
+function releaseHungJobs() {
+  const now = Date.now();
+  Object.keys(PAR_ACTIVE).forEach(id => {
+    if (now - PAR_ACTIVE[id] < PAR_MAX_RUNTIME) return;
+    delete PAR_ACTIVE[id];
+    WORK_LAST.err = '응답 시간 초과로 작업을 회수했어요';
+    try {
+      const t = (WORLD.tasks || []).find(x => String(x.id) === String(id));
+      if (t) {
+        t.running = false;
+        t.failCount = (t.failCount || 0) + 1;
+        t.error = '응답 시간 초과(' + Math.round(PAR_MAX_RUNTIME / 1000) + '초)';
+        if (t.failCount >= PAR_MAX_FAILS) {
+          t.done = true; t.doneAt = Date.now();
+          t.result = '자동 중단(반복 실패): ' + t.error;
+        }
+      }
+      WORLD.log.push({ tool: 'auto_work', ok: false, at: nowHM(), args: { task: id }, msg: '응답 시간 초과 → 작업 회수' });
+    } catch (e) {}
+  });
+}
+
 function workTick() {
   try {
     if (!navigator.onLine) return;
+    releaseHungJobs();
     clearStuckWorkers();
     WORK_LAST.tick = Date.now();
     const max = parMax();
