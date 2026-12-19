@@ -3368,6 +3368,42 @@ function parseJSONLoose(raw) {
   }
   return null;
 }
+function toolNameSet(){ return new Set(TOOL_META.map(t=>t.n)); }
+
+/* 모델이 <도구이름>...</도구이름> 형태로 보낸 호출을 인식 */
+function xmlToolCalls(raw){
+  const names=toolNameSet(), out=[];
+  const re=/<\s*([a-zA-Z_][\w]*)\s*>([\s\S]*?)<\s*\/\s*\1\s*>/g;
+  let m;
+  while((m=re.exec(raw))){
+    const n=m[1].toLowerCase();
+    if(!names.has(n)) continue;
+    const inner=m[2].trim();
+    let args=parseJSONLoose(inner);
+    if(!args || typeof args!=='object' || Array.isArray(args)) args=null;
+    if(!args){
+      const meta=TOOL_META.find(t=>t.n===n);
+      const first=(meta&&meta.p&&meta.p[0]&&meta.p[0][0])||'text';
+      args={}; args[first]=inner.replace(/<[^>]+>/g,'').trim().slice(0,600);
+    }
+    out.push([n,args]);
+  }
+  const re2=/<\s*([a-zA-Z_][\w]*)\s*\/>/g;
+  while((m=re2.exec(raw))){ const n=m[1].toLowerCase(); if(names.has(n)) out.push([n,{}]); }
+  return out;
+}
+
+/* 채팅에 보이는 글에서 도구 호출 흔적을 제거 */
+function stripToolMarkup(text){
+  const names=toolNameSet();
+  let t=String(text||'');
+  t=t.replace(/<\s*([a-zA-Z_][\w]*)\s*>([\s\S]*?)<\s*\/\s*\1\s*>/g,(mm,n)=>names.has(n.toLowerCase())?'':mm);
+  t=t.replace(/<\s*\/?(?:tool|tools|function|tool_call|invoke|parameter)[^>]*>/gi,'');
+  t=t.replace(/^\s*[<{].*$/gm,(line)=>(/[가-힣]/.test(line)&&!/^\s*[<{]\s*"?tool/i.test(line))?line.replace(/[<>{}\[\]]/g,'').trim():'');
+  t=t.replace(/\{\s*"(?:tool|name)"\s*:[\s\S]*$/,'');
+  return t.replace(/\n{3,}/g,'\n\n').trim();
+}
+
 function parseTurn(raw) {
   const obj = parseJSONLoose(raw);
   if (obj) {
@@ -3378,8 +3414,12 @@ function parseTurn(raw) {
     }
     if (obj.tool || obj.name) return { kind: 'calls', value: [[obj.tool || obj.name, obj.args || obj.arguments || {}]] };
   }
+  const xc = xmlToolCalls(raw);
+  if (xc.length) return { kind: 'calls', value: xc };
   let clean = String(raw || '').trim().replace(/^```(?:json|text)?\s*|\s*```$/g, '');
   clean = clean.replace(/^(관찰|observation|assistant)\s*[:：]\s*/i, '').replace(/\{\s*"?(tool|tools)"?.*$/s, '').replace(/\*\*/g, '').trim();
+  clean = stripToolMarkup(clean);
+  if (!clean) clean = '확인했습니다.';
   return { kind: 'reply', value: clean.slice(0, 400) };
 }
 const obsText = calls => calls.map(c => `- ${c.tool} → ${c.ok ? '성공' : '실패'}: ${c.msg}`).join('\n');
@@ -3405,7 +3445,8 @@ async function runNativeToolLoop(a, text, att) {
     }
     const reply = (out.text || '').trim();
     if (reply) {
-      return { reply: (calls.length ? composeReply(calls) + ' ' : '') + reply.slice(0, 300), calls, src: prov };
+      const safe = stripToolMarkup(reply);
+      return { reply: ((calls.length ? composeReply(calls) + ' ' : '') + safe.slice(0, 300)).trim(), calls, src: prov };
     }
     break;
   }

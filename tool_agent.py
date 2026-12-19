@@ -151,6 +151,43 @@ def _call_from_obj(obj: dict) -> tuple[str, dict] | None:
     return None
 
 
+def xml_tool_calls(raw: str) -> list[tuple[str, dict]]:
+    """모델이 <도구이름>...</도구이름> 형태로 보낸 호출을 인식한다."""
+    names = {t.name for t in tools.all_tools()} if hasattr(tools, "all_tools") else set()
+    out: list[tuple[str, dict]] = []
+    for m in re.finditer(r"<\s*([a-zA-Z_][\w]*)\s*>([\s\S]*?)<\s*/\s*\1\s*>", raw or ""):
+        name = m.group(1).lower()
+        if names and name not in names:
+            continue
+        inner = (m.group(2) or "").strip()
+        args = None
+        try:
+            parsed = json.loads(inner)
+            if isinstance(parsed, dict):
+                args = parsed
+        except Exception:
+            args = None
+        if args is None:
+            args = {"goal": re.sub(r"<[^>]+>", "", inner).strip()[:600]}
+        out.append((name, args))
+    for m in re.finditer(r"<\s*([a-zA-Z_][\w]*)\s*/>", raw or ""):
+        name = m.group(1).lower()
+        if not names or name in names:
+            out.append((name, {}))
+    return out
+
+
+def strip_tool_markup(text: str) -> str:
+    """채팅에 보이는 글에서 도구 호출 흔적을 제거한다."""
+    names = {t.name for t in tools.all_tools()} if hasattr(tools, "all_tools") else set()
+    t = text or ""
+    t = re.sub(r"<\s*([a-zA-Z_][\w]*)\s*>([\s\S]*?)<\s*/\s*\1\s*>",
+               lambda m: "" if (not names or m.group(1).lower() in names) else m.group(0), t)
+    t = re.sub(r"<\s*/?(?:tool|tools|function|tool_call|invoke|parameter)[^>]*>", "", t, flags=re.I)
+    t = re.sub(r'\{\s*"(?:tool|name)"\s*:[\s\S]*$', "", t)
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
 def parse_reply(raw: str) -> tuple[str, list[tuple[str, dict]]]:
     """모델 출력 → ("reply"|"calls", 값)."""
     obj = _first_json(raw)
