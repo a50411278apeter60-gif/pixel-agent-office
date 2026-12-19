@@ -5,6 +5,8 @@
    · 모델이 없어도 규칙 기반 계획으로 100% 동작, 모델이 있으면 JSON 으로 추가 호출
    ========================================================================= */
 
+function TPAR(t) { return (t && Array.isArray(t.p)) ? t.p : []; }
+
 const WORLD = {
   tasks: [], meetings: [], notes: [], tickets: [], prs: [], minutes: [],
   builds: [], worklog: [], focus: {}, log: [],
@@ -803,7 +805,7 @@ function planTools(text, limit = 3) {
   scored.sort((x, y) => y.score - x.score);
   if (scored[0].t.n === 'say' && /['"“”‘’]/.test(src)) {
     const t = scored[0].t, args = {};
-    for (const p of t.p) { const v = argFor(t, p, src, scored[0].m); if (v != null) args[p[0]] = v; }
+    for (const p of TPAR(t)) { const v = argFor(t, p, src, scored[0].m); if (v != null) args[p[0]] = v; }
     return [[t.n, args]];
   }
   const out = [], used = new Set();
@@ -863,7 +865,7 @@ const FALLBACK_TEXT = { text: '잠깐 다들 수고했어요!', question: '지�
   message: '안녕하세요', task: 1, meeting: 1, ticket: 1, pr: 1 };
 function defaultArgs(t, a) {
   const out = {};
-  for (const p of t.p) {
+  for (const p of TPAR(t)) {
     if (p[4] != null) { out[p[0]] = p[4]; continue; }
     const n = p[0];
     if (n === 'agent' || n === 'who') { const o = agents.find(x => x !== a); out[n] = o ? o.name : a.name; }
@@ -904,11 +906,11 @@ function toolSchema() {
       name: t.n, description: t.d,
       parameters: {
         type: 'object',
-        properties: Object.fromEntries(t.p.map(p => [p[0], {
+        properties: Object.fromEntries(TPAR(t).map(p => [p[0], {
           type: p[1] === 'int' ? 'integer' : p[1] === 'float' ? 'number' : p[1] === 'bool' ? 'boolean' : 'string',
           description: p[2], ...(p[5] ? { enum: p[5] } : {})
         }])),
-        required: t.p.filter(p => p[3]).map(p => p[0])
+        required: TPAR(t).filter(p => p[3]).map(p => p[0])
       }
     }
   }));
@@ -1212,7 +1214,7 @@ function renderTools() {
     det.innerHTML = `<h3>${cur.n} <em>[${cur.c}]</em></h3>
       <div class="note" style="margin:-2px 0 6px">${CAT_DESC[cur.c] || ''}</div>
       <p>${cur.d}</p>
-      <div class="tparams">${cur.p.length ? cur.p.map(p => `<div><code>${p[0]}</code> <span>${p[1]}${p[5] && p[5].length ? ' · ' + p[5].join('/') : ''}</span> <i>${p[3] ? '필수' : '선택'}</i><br><small>${p[2] || ''}</small></div>`).join('') : '<div class="note">인자 없음</div>'}</div>
+      <div class="tparams">${TPAR(cur).length ? TPAR(cur).map(p => `<div><code>${p[0]}</code> <span>${p[1]}${p[5] && p[5].length ? ' · ' + p[5].join('/') : ''}</span> <i>${p[3] ? '필수' : '선택'}</i><br><small>${p[2] || ''}</small></div>`).join('') : '<div class="note">인자 없음</div>'}</div>
       ${cur.u ? `<div class="note">예: “${cur.u}”</div>` : ''}`;
   }
 
@@ -1633,7 +1635,8 @@ async function runJob(a, t) {
     }
     const doneCall = ((turn && turn.calls) || []).some(c => c && /complete_task|finish_task/.test(c.tool || ''));
     const doneText = /완료|끝냈|마쳤|다 했|완성했/i.test(reply);
-    if (doneCall || doneText || t.turns >= PAR_TURN_LIMIT) {
+    const dispatched = ((turn && turn.calls) || []).some(c => c && c.tool === 'dispatch_orders' && c.ok);
+    if (doneCall || dispatched || doneText || t.turns >= PAR_TURN_LIMIT) {
       t.done = true; t.doneAt = Date.now(); t.result = String(reply).slice(0, 400); t.progress = 100;
       try { a.state = 'idle'; } catch (e) {}
       try { if (typeof notifyWork === 'function') notifyWork(t); } catch (e) {}
