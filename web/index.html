@@ -3677,6 +3677,70 @@ try {
   initWorld();
   updateBoard();
 } catch (e) { /* 헤드리스 환경 */ }
+
+/* ---------- 저장된 예전 데모 업무 제거 + 실제 활동 시각 복원 ---------- */
+try {
+  const LEGACY_DEMO_TASKS = ['로그인 리팩터링', '모바일 레이아웃 QA', '결제 웹훅 재시도'];
+  const isDemo = t => t && LEGACY_DEMO_TASKS.includes(t.title) && !t.by && !t.kind && !t.result;
+  const before = (WORLD.tasks || []).length;
+  WORLD.tasks = (WORLD.tasks || []).filter(t => !isDemo(t));
+  if (typeof agents !== 'undefined') agents.forEach(a => { if (Array.isArray(a.tasks)) a.tasks = a.tasks.filter(t => !isDemo(t)); });
+  if (WORLD.tasks.length !== before) { try { saveOfficeState(); } catch (e) {} try { buildRoster(); } catch (e) {} }
+  if (typeof agents !== 'undefined') agents.forEach(a => {
+    if (!a.act || !a.act.at) {
+      const last = (a.history || []).slice().reverse().find(m => m && m.at);
+      a.act = { at: last ? last.at : 0, tool: '', busy: false, src: (loadAI().provider || '') };
+    }
+  });
+} catch (e) {}
+
+/* ---------- 직원별 도구 사용 기록 아코디언 (입력·출력 포함) ---------- */
+function escH(v) {
+  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function toolAccordions() {
+  const logs = (typeof WORLD !== 'undefined' && WORLD.log) || [];
+  const names = (typeof agents !== 'undefined') ? agents.map(a => a.name) : [];
+  return names.map(name => {
+    const mine = logs.filter(l => l.agent === name).slice(-60).reverse();
+    const rows = mine.map(l => {
+      const ok = l.ok ? '✅' : '⚠️';
+      const args = l.args && Object.keys(l.args).length ? JSON.stringify(l.args) : '{}';
+      return `<div style="border-top:1px solid #263043;padding:4px 0">
+        <div style="color:#9fd0ff;font-weight:700">${ok} ${escH(l.tool)} <span style="color:#7d8ba1;font-weight:400">${escH(l.at || '')}</span></div>
+        <div style="color:#8fb3d9">입력: ${escH(args).slice(0, 400)}</div>
+        <div style="color:#cfe4f5">출력: ${escH(String(l.msg || '').slice(0, 400))}</div></div>`;
+    }).join('') || '<div style="color:#7d8ba1;padding:4px 0">아직 도구 사용 기록이 없어요</div>';
+    return `<details style="margin-top:6px;background:#141a26;border:1px solid #263043;border-radius:8px;padding:6px 8px">
+      <summary style="cursor:pointer;font-size:11px;color:#dbe9f7;font-weight:700">${escH(name)} · 도구 ${mine.length}건</summary>
+      <div style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${rows}</div></details>`;
+  }).join('');
+}
+function appendToolAccordions() {
+  const grid = document.getElementById('dashGrid');
+  if (!grid) return;
+  let box = document.getElementById('toolAccBox');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'toolAccBox';
+    box.style.cssText = 'grid-column:1/-1;margin-top:8px';
+    box.innerHTML = '<div style="font-size:11px;color:#9fd0ff;font-weight:700;margin-bottom:2px">🛠 직원별 도구 사용 기록 (입력·출력)</div><div id="toolAccList"></div>';
+    grid.appendChild(box);
+  }
+  const list = document.getElementById('toolAccList');
+  if (list) list.innerHTML = toolAccordions();
+}
+try {
+  if (typeof dashRender === 'function') {
+    const _dashRender = dashRender;
+    dashRender = function () {
+      const r = _dashRender.apply(this, arguments);
+      try { appendToolAccordions(); } catch (e) {}
+      return r;
+    };
+  }
+} catch (e) {}
 </script>
 </body>
 </html>
