@@ -238,6 +238,9 @@
   <header>
     <div class="av" id="cAv"></div>
     <div><div class="nm" id="cNm">—</div><div class="rl" id="cRl">—</div></div>
+    <button id="cClear" title="이 직원의 대화 기록을 지웁니다"
+      style="margin-left:auto;font-size:10px;padding:4px 8px;background:#3a2430;color:#ffb8c8;
+      border:1px solid #6a3346;border-radius:6px;cursor:pointer">대화 초기화</button>
     <button class="x" id="cX">✕</button>
   </header>
   <div id="log"></div>
@@ -717,7 +720,8 @@ class Agent{
   realState(){
     if(this.thinking) return {k:'think', label:'응답 생성 중'};
     if(this.act && this.act.busy) return {k:'tool', label:'도구 실행 중'};
-    const open=(WORLD.tasks||[]).filter(t=>t.owner===this.name && !t.done);
+    const tasks=(typeof WORLD!=='undefined'&&WORLD&&WORLD.tasks)||[];
+    const open=tasks.filter(t=>t.owner===this.name && !t.done);
     if(open.length) return {k:'task', label:`작업 중 ${open.length}건`, task:open[0].title};
     if(this.state==='chat') return {k:'chat', label:'대화 중'};
     if(this.state==='rest'||this.state==='sofa'||this.state==='sleep') return {k:'rest', label:'휴식'};
@@ -989,6 +993,53 @@ function resize(){
 window.addEventListener('resize',resize);
 window.addEventListener('orientationchange',()=>setTimeout(resize,200));
 
+/* ---------- 사무실 디테일 패스: 조명·바닥 질감·비네트·시간대 색온도 ---------- */
+function detailPass(g){
+  const W=WW, H=WH;
+  /* 바닥 타일 줄눈 + 미세 질감 */
+  g.save();
+  g.globalAlpha=.10; g.strokeStyle='#0c1018'; g.lineWidth=1;
+  for(let x=0;x<=W;x+=TILE){ g.beginPath(); g.moveTo(x+.5,96); g.lineTo(x+.5,H); g.stroke(); }
+  for(let y=96;y<=H;y+=TILE){ g.beginPath(); g.moveTo(0,y+.5); g.lineTo(W,y+.5); g.stroke(); }
+  g.globalAlpha=.06; g.fillStyle='#ffffff';
+  for(let y=96;y<H;y+=TILE*2) for(let x=0;x<W;x+=TILE*2) g.fillRect(x+2,y+2,TILE-4,1);
+  g.restore();
+
+  /* 벽 하단 걸레받이 + 상단 몰딩 */
+  g.fillStyle='rgba(38,30,26,.55)'; g.fillRect(0,92,W,4);
+  g.fillStyle='rgba(255,255,255,.10)'; g.fillRect(0,91,W,1);
+  g.fillStyle='rgba(255,255,255,.07)'; g.fillRect(0,30,W,1);
+
+  /* 창문 빛줄기 (낮/저녁) */
+  const hh=new Date().getHours();
+  const warm=(hh>=17||hh<7);
+  g.save(); g.globalAlpha=warm?.16:.12;
+  const beam=g.createLinearGradient(40,30,190,H);
+  beam.addColorStop(0,warm?'#ffd9a0':'#dff0ff'); beam.addColorStop(1,'rgba(255,255,255,0)');
+  g.fillStyle=beam;
+  g.beginPath(); g.moveTo(40,30); g.lineTo(104,30); g.lineTo(210,H); g.lineTo(96,H); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(250,30); g.lineTo(300,30); g.lineTo(330,H); g.lineTo(250,H); g.closePath(); g.fill();
+  g.restore();
+
+  /* 천장 조명 풀 (따뜻한 빛 번짐) */
+  const lamps=[[96,70],[196,70],[296,70]];
+  lamps.forEach(([lx,ly])=>{
+    const rad=g.createRadialGradient(lx,ly,4,lx,ly,66);
+    rad.addColorStop(0,warm?'rgba(255,214,150,.20)':'rgba(255,246,214,.16)');
+    rad.addColorStop(1,'rgba(255,255,255,0)');
+    g.fillStyle=rad; g.beginPath(); g.arc(lx,ly,66,0,Math.PI*2); g.fill();
+  });
+
+  /* 비네트 (가장자리 어둡게 → 깊이감) */
+  const vg=g.createRadialGradient(W/2,H/2,H*0.30,W/2,H/2,H*0.92);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(4,6,12,.42)');
+  g.fillStyle=vg; g.fillRect(0,0,W,H);
+
+  /* 저녁/밤 색온도 틴트 */
+  if(hh>=19||hh<6){ g.fillStyle='rgba(40,56,120,.16)'; g.fillRect(0,0,W,H); }
+  else if(hh>=17){ g.fillStyle='rgba(255,150,80,.08)'; g.fillRect(0,0,W,H); }
+}
+
 function skyColors(){
   const d=new Date(), hh=d.getHours()+d.getMinutes()/60;
   if(hh>=6&&hh<9) return ['#faad96','#ffe2b4'];
@@ -1256,6 +1307,14 @@ function drawWorld(t){
       drawAgentSprite(g,a,0,10); g.restore();
     } else {
       drawAgentSprite(g,a,Math.round(a.px),Math.round(a.py));
+      try{
+        const nx=Math.round(a.px), ny=Math.round(a.py)-25;
+        g.font='7px "Noto Sans KR",system-ui,sans-serif'; g.textAlign='center';
+        const w=Math.max(14, g.measureText(a.name).width+6);
+        g.fillStyle='rgba(10,14,22,.62)'; g.fillRect(nx-w/2, ny-6, w, 9);
+        g.fillStyle='#dbe9f7'; g.fillText(a.name, nx, ny);
+        g.textAlign='left';
+      }catch(e){}
     }
   });
 }
@@ -1307,6 +1366,18 @@ setInterval(buildRoster,800);
 /* 자동 저장: 15초마다, 그리고 앱을 나갈 때 */
 window.addEventListener('error', ev=>{ try{ logErr('window', (ev.message||'')+' @'+(ev.filename||'')+':'+(ev.lineno||0)); }catch(e){} });
 window.addEventListener('unhandledrejection', ev=>{ try{ logErr('promise', (ev.reason&&ev.reason.message)||ev.reason); }catch(e){} });
+
+function clearChatOf(i){
+  const a=agents[i]; if(!a) return;
+  if(!confirm(`${a.name}님과의 대화 기록을 모두 지울까요? (되돌릴 수 없어요)`)) return;
+  a.history.length=0; a.unread=false; a.bubble=''; a.bubbleT=0; a.thinking=false;
+  a.act={at:Date.now(), tool:'', busy:false, src:''};
+  try{ saveChats(); saveAgents(); saveAll(); }catch(e){}
+  try{ renderLog(); }catch(e){}
+  try{ buildRoster(); }catch(e){}
+  try{ toast(`${a.name}님 대화 기록을 초기화했어요`); }catch(e){}
+  try{ if(typeof dashRender==='function') dashRender(); }catch(e){}
+}
 
 function saveAll(){ try{ saveChats(); saveOfficeState(); saveAgents(); saveLooks(); }catch(e){} }
 setInterval(saveAll, 15000);
@@ -1380,6 +1451,7 @@ function closeChat(){
   chatOpen=false; $('chat').classList.remove('show');
   const a=agents[selected]; a.state='idle'; a.timer=1;
 }
+if($('cClear')) $('cClear').onclick=()=>clearChatOf(selected);
 $('cX').onclick=closeChat;
 
 function addMsg(cls,text){
@@ -2344,6 +2416,7 @@ function loop(now){
   }
 
   drawWorld(t);
+  try{ detailPass(buf.getContext('2d')); }catch(e){}
   ctx.clearRect(0,0,canvas.width,canvas.height);
   ctx.drawImage(buf,0,0,canvas.width,canvas.height);
 
