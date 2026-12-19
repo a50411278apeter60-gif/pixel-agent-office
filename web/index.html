@@ -245,6 +245,7 @@
   </header>
   <div id="log"></div>
   <div id="att" style="display:none;gap:6px;flex-wrap:wrap;padding:6px 10px 0"></div>
+  <div id="aiErrBar" style="display:none;margin:0 10px 4px;padding:6px 8px;border-radius:8px;background:#3a2323;border:1px solid #6b3a3a;color:#ffd9d9;font-size:11px;line-height:1.35"></div>
   <div id="bar">
     <button id="clip" title="파일 첨부 (이미지·텍스트)" style="padding:0 10px">📎</button>
     <input id="fileIn" type="file" multiple hidden
@@ -1332,15 +1333,40 @@ function toast(msg){
   const el=$('toast'); el.textContent=msg; el.classList.add('show');
   clearTimeout(el._h); el._h=setTimeout(()=>el.classList.remove('show'),1700);
 }
+let AI_LAST_ERR='';
+try{ AI_LAST_ERR=storeGet('ailasterr')||''; }catch(e){}
+function aiErrShow(msg){
+  AI_LAST_ERR=String(msg||'').slice(0,600);
+  try{ storeSet('ailasterr',AI_LAST_ERR); }catch(e){}
+  const el=document.getElementById('aiErrBar');
+  if(el){
+    if(!AI_LAST_ERR){ el.style.display='none'; el.innerHTML=''; }
+    else{
+      const c=loadAI();
+      el.style.display='block';
+      el.innerHTML='<b>AI 오류</b> · '+ (c.provider||'embedded') +' · '+ (c.model||'기본') +'<br>'+ AI_LAST_ERR.replace(/</g,'&lt;')
+        + ' <a href="#" id="aiErrOpen" style="color:#9fd0ff;text-decoration:underline">설정 열기</a>';
+      const b=document.getElementById('aiErrOpen');
+      if(b) b.onclick=(ev)=>{ ev.preventDefault(); try{ openAI(); }catch(e){} };
+    }
+  }
+  try{ if(typeof dashRender==='function') dashRender(); }catch(e){}
+}
+function aiErrClear(){ AI_LAST_ERR=''; try{ storeSet('ailasterr',''); }catch(e){} aiErrShow(''); }
+window.__aiErrShow=aiErrShow;
+
 function setBadge(src){
   try{
     const c=loadAI();
     if(src==='offline') src='offline · '+(c.provider==='embedded'?'내장':'키/설정 확인');
+    if(src==='error') src='오류 · '+(c.provider||'embedded');
   }catch(e){}
 
-  const ok=src!=='offline';
+  const ok=(src!=='offline' && !String(src).startsWith('오류'));
   $('badge').classList.toggle('off',!ok);
-  $('badgeTxt').textContent=ok?('AI · '+src):'오프라인 모드';
+  $('badgeTxt').textContent=ok?('AI · '+src):('AI · '+src);
+  const bd=$('badge');
+  if(bd){ bd.title = AI_LAST_ERR || (ok?'정상':'AI 오류 · 설정을 확인하세요'); bd.onclick=()=>{ try{ openAI(); }catch(e){} }; }
 }
 function updateClock(){
   const d=new Date();
@@ -2126,6 +2152,7 @@ async function send(){
   try{ saveChats(); saveOfficeState(); saveAgents(); }catch(e){}
   a.say(text,Math.max(5,Math.min(11,text.length/9)));
   setBadge(src);
+  try{ if(src==='error'||src==='offline') aiErrShow(text); else aiErrClear(); }catch(e){}
   if(chatOpen&&agents[selected]===a) renderLog(); else a.unread=true;
 }
 $('send').onclick=send;
@@ -3894,6 +3921,10 @@ function appendToolAccordions() {
     if (n) parts.push(`⏳ 재연결 대기 ${n}건`);
     if (!navigator.onLine) parts.push('⚠️ 오프라인 · 재연결 시 자동 재개');
     if (typeof WORK_LAST !== 'undefined' && WORK_LAST.err) parts.push(`❗ ${escH(WORK_LAST.err).slice(0, 60)}`);
+    try {
+      const ae = (typeof AI_LAST_ERR !== 'undefined') ? AI_LAST_ERR : '';
+      if (ae) parts.push(`🤖 AI오류: ${escH(String(ae)).slice(0, 90)}`);
+    } catch (e) {}
     pb.innerHTML = `<span style="color:#9fd0ff">${parts.join(' · ')}</span>`
       + ` <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">▶ 지금 실행</button>`
       + ` <button id="pendClean" style="margin-left:4px;font-size:10px;background:#3a2b2b;color:#f0d3d3;border:1px solid #5d3d3d;border-radius:6px;padding:2px 8px">🧹 업무 정리</button>`;

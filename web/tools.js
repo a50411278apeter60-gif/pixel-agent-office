@@ -1398,6 +1398,10 @@ function appendToolAccordions() {
     if (n) parts.push(`⏳ 재연결 대기 ${n}건`);
     if (!navigator.onLine) parts.push('⚠️ 오프라인 · 재연결 시 자동 재개');
     if (typeof WORK_LAST !== 'undefined' && WORK_LAST.err) parts.push(`❗ ${escH(WORK_LAST.err).slice(0, 60)}`);
+    try {
+      const ae = (typeof AI_LAST_ERR !== 'undefined') ? AI_LAST_ERR : '';
+      if (ae) parts.push(`🤖 AI오류: ${escH(String(ae)).slice(0, 90)}`);
+    } catch (e) {}
     pb.innerHTML = `<span style="color:#9fd0ff">${parts.join(' · ')}</span>`
       + ` <button id="pendNow" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 8px">▶ 지금 실행</button>`
       + ` <button id="pendClean" style="margin-left:4px;font-size:10px;background:#3a2b2b;color:#f0d3d3;border:1px solid #5d3d3d;border-radius:6px;padding:2px 8px">🧹 업무 정리</button>`;
