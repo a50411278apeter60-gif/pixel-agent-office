@@ -336,6 +336,21 @@
         </select>
         <div class="note" id="aThemeNote" style="margin-top:4px"></div>
       </div>
+      <div class="row"><label>오피스 레이아웃 — 바닥·벽 칠하기 (원본 pixel-agents 방식)</label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <button id="layToggle" style="padding:5px 9px;font-size:11px;border-radius:7px;background:#2a3242;color:#c8d6e6;border:1px solid #3d4a63">🖌 칠하기 켜기</button>
+          <select id="layType" style="padding:4px 6px;font-size:11px">
+            <option value="1">바닥 A</option><option value="2">바닥 B</option>
+            <option value="3">바닥 C</option><option value="4">바닥 D</option>
+            <option value="0">벽</option><option value="255">지우기</option>
+          </select>
+          <input type="range" id="layHue" min="0" max="360" value="28" style="width:110px" title="색조">
+          <button id="layExport" style="padding:5px 9px;font-size:11px;border-radius:7px;background:#2a3242;color:#c8d6e6;border:1px solid #3d4a63">JSON 내보내기</button>
+          <button id="layImport" style="padding:5px 9px;font-size:11px;border-radius:7px;background:#2a3242;color:#c8d6e6;border:1px solid #3d4a63">불러오기</button>
+          <button id="layClear" style="padding:5px 9px;font-size:11px;border-radius:7px;background:#3a2b2b;color:#f0d3d3;border:1px solid #5d3d3d">전체 지우기</button>
+        </div>
+        <div class="note" id="layNote" style="margin-top:4px">칠하기를 켜고 사무실을 탭하면 바닥·벽이 칠해집니다. JSON으로 내보내고 다시 불러올 수 있어요.</div>
+      </div>
       <div class="row"><label>고급 — 외부 서버 / 무료 API (직접 고를 때만)</label>
         <select id="aProvider">
           <option value="embedded">내장 모델 (기본)</option>
@@ -1014,6 +1029,96 @@ function resize(){
 window.addEventListener('resize',resize);
 window.addEventListener('orientationchange',()=>setTimeout(resize,200));
 
+
+/* ---------- 오피스 레이아웃 (원본 pixel-agents 데이터 모델 이식: TileType·ColorValue·Areas·Furniture) ---------- */
+const PR = Math.max(1, Math.floor((WH - 96) / TILE));      /* 칠할 수 있는 행 수 */
+const LAYOUT = { v: 1, cols: COLS, rows: PR, tiles: new Array(COLS * PR).fill(255), areas: [], furniture: [] };
+const PAINT = { on: false, type: 1, hue: 28, sat: 30 };
+const FLOOR_TINTS = [-10, -2, 8, 16];
+function layoutLoad() {
+  try {
+    const j = storeGet('layout');
+    if (j && j.v === 1 && Array.isArray(j.tiles)) {
+      LAYOUT.tiles = j.tiles.slice(0, COLS * PR);
+      while (LAYOUT.tiles.length < COLS * PR) LAYOUT.tiles.push(255);
+      LAYOUT.areas = Array.isArray(j.areas) ? j.areas : [];
+      LAYOUT.furniture = Array.isArray(j.furniture) ? j.furniture : [];
+    }
+  } catch (e) {}
+}
+function layoutSave() {
+  try { storeSet('layout', { v: 1, cols: COLS, rows: PR, tiles: LAYOUT.tiles, areas: LAYOUT.areas, furniture: LAYOUT.furniture }); } catch (e) {}
+}
+/* ColorValue(h,s,b) → CSS (원본 ColorValue 색상 모델 단순화) */
+function cvCss(h, sat, bri) {
+  const H = ((h % 360) + 360) % 360, S = Math.max(0, Math.min(100, sat)) / 100;
+  const L = Math.max(0.06, Math.min(0.94, 0.5 + bri / 200));
+  const a = S * Math.min(L, 1 - L);
+  const f = n => { const k = (n + H / 30) % 12; return Math.round(255 * (L - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
+  return 'rgb(' + f(0) + ',' + f(8) + ',' + f(4) + ')';
+}
+function tileCss(t, x, y) {
+  if (t === 0) return cvCss(PAINT.hue, Math.max(6, PAINT.sat * 0.5), -30);
+  const tint = FLOOR_TINTS[(x * 3 + y * 5) % FLOOR_TINTS.length];
+  return cvCss(PAINT.hue + tint, Math.max(10, PAINT.sat), -4);
+}
+function drawPainted(g) {
+  if (!LAYOUT.tiles) return;
+  for (let y = 0; y < PR; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const t = LAYOUT.tiles[y * COLS + x];
+      if (t === 255) continue;
+      g.fillStyle = tileCss(t, x, y);
+      g.fillRect(x * TILE, y * TILE + 96, TILE, TILE);
+      if (t === 0) { g.fillStyle = 'rgba(0,0,0,.30)'; g.fillRect(x * TILE, y * TILE + 96, TILE, 3); }
+    }
+  }
+  (LAYOUT.areas || []).forEach(a => {
+    try {
+      g.save(); g.globalAlpha = .16; g.fillStyle = a.color || '#6ec8dc';
+      g.fillRect(a.col * TILE, a.row * TILE + 96, a.w * TILE, a.h * TILE);
+      g.globalAlpha = .95; g.fillStyle = '#eaf7ff'; g.font = '9px sans-serif';
+      g.fillText(String(a.name || 'Area'), a.col * TILE + 3, a.row * TILE + 106);
+      g.restore();
+    } catch (e) {}
+  });
+}
+function paintAt(tx, ty) {
+  if (tx < 0 || ty < 0 || tx >= COLS || ty >= PR) return false;
+  LAYOUT.tiles[ty * COLS + tx] = PAINT.type;
+  layoutSave();
+  return true;
+}
+window.__paintTap = (e, wx, wy) => {
+  if (!PAINT.on) return false;
+  const ty = Math.floor((wy - 96) / TILE), tx = Math.floor(wx / TILE);
+  paintAt(tx, ty);
+  return true;
+};
+function layoutExport() {
+  const data = JSON.stringify({ v: 1, cols: COLS, rows: PR, tiles: LAYOUT.tiles, areas: LAYOUT.areas, furniture: LAYOUT.furniture });
+  try {
+    const b = new Blob([data], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b); a.download = 'office-layout.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    return 'office-layout.json 내려받기 시작';
+  } catch (e) { return '내보내기 실패: ' + e.message; }
+}
+function layoutImport(txt) {
+  try {
+    const j = JSON.parse(txt);
+    if (!j || !Array.isArray(j.tiles)) return '타일 배열이 없어요';
+    LAYOUT.tiles = j.tiles.slice(0, COLS * PR).map(v => (typeof v === 'number' ? v : 255));
+    while (LAYOUT.tiles.length < COLS * PR) LAYOUT.tiles.push(255);
+    LAYOUT.areas = Array.isArray(j.areas) ? j.areas : [];
+    LAYOUT.furniture = Array.isArray(j.furniture) ? j.furniture : [];
+    layoutSave();
+    return '레이아웃을 불러왔어요';
+  } catch (e) { return 'JSON 오류: ' + e.message; }
+}
+try { layoutLoad(); } catch (e) {}
+
 /* ---------- 사무실 디테일 패스: 조명·바닥 질감·비네트·시간대 색온도 ---------- */
 function detailPass(g){
   const W=WW, H=WH;
@@ -1025,6 +1130,7 @@ function detailPass(g){
   g.globalAlpha=.06; g.fillStyle='#ffffff';
   for(let y=96;y<H;y+=TILE*2) for(let x=0;x<W;x+=TILE*2) g.fillRect(x+2,y+2,TILE-4,1);
   g.restore();
+  try{ drawPainted(g); }catch(e){}
 
   /* 벽 하단 걸레받이 + 상단 몰딩 */
   g.fillStyle='rgba(38,30,26,.55)'; g.fillRect(0,92,W,4);
@@ -2519,6 +2625,19 @@ function savePanelAI(quiet){
     if(c.key && adv.bad) $('aiStatus').innerHTML+=`<div class="bad" style="font-size:11px;margin-top:4px">⚠ ${adv.msg}</div>`;
   }catch(e){}
 }
+try{
+  $('layToggle').onclick=()=>{
+    PAINT.on=!PAINT.on;
+    $('layToggle').textContent=PAINT.on?'🖌 칠하는 중 (끄기)':'🖌 칠하기 켜기';
+    $('layToggle').style.background=PAINT.on?'#2f6f8a':'#2a3242';
+    $('layNote').textContent=PAINT.on?'사무실을 탭해 칠하세요. 다 칠했으면 다시 눌러 끄세요.':'칠하기를 켜고 사무실을 탭하면 바닥·벽이 칠해집니다.';
+  };
+  $('layType').onchange=()=>{ PAINT.type=Number($('layType').value); };
+  $('layHue').oninput=()=>{ PAINT.hue=Number($('layHue').value); };
+  $('layExport').onclick=()=>{ $('layNote').textContent=layoutExport(); };
+  $('layImport').onclick=()=>{ const t=prompt('레이아웃 JSON을 붙여넣으세요'); if(t) $('layNote').textContent=layoutImport(t); };
+  $('layClear').onclick=()=>{ LAYOUT.tiles=new Array(COLS*PR).fill(255); LAYOUT.areas=[]; layoutSave(); $('layNote').textContent='레이아웃을 지웠어요'; };
+}catch(e){}
 $('aProvider').onchange=()=>savePanelAI(true);
 try{ const ts=$('aTheme'); if(ts) ts.onchange=()=>applyTheme(ts.value); }catch(e){}
 $('aModel').oninput=()=>savePanelAI(true);
@@ -2608,6 +2727,7 @@ canvas.addEventListener('pointerdown',e=>{
   const rect=canvas.getBoundingClientRect();
   const sc=rect.width/WW;
   const wx=(e.clientX-rect.left)/sc, wy=(e.clientY-rect.top)/sc;
+  if(window.__paintTap && window.__paintTap(e,wx,wy)) return;
   for(let i=0;i<agents.length;i++){
     const a=agents[i];
     if(Math.abs(a.px-wx)<11 && a.py-22<wy && wy<a.py+4){ openChat(i); return; }
