@@ -22,6 +22,12 @@ import os as _os
 import sys as _sys
 
 FROZEN = bool(getattr(_sys, "frozen", False))
+# Windows 콘솔에서 한글 로그가 서버를 죽이지 않게 UTF-8 로 맞춘다
+try:
+    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    _sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+except Exception:
+    pass
 _BUNDLE = pathlib.Path(getattr(_sys, "_MEIPASS", pathlib.Path(__file__).resolve().parent))
 if FROZEN:
     _home = pathlib.Path(_os.environ.get("LOCALAPPDATA") or pathlib.Path.home()) / "PixelAgentOffice"

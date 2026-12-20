@@ -20,6 +20,15 @@ import webbrowser
 
 PORT = 8738
 
+# Windows 콘솔(cp949/cp1252)에서 한글 print 가 UnicodeEncodeError 로 서버를 죽이는 것을 막는다
+os.environ.setdefault("PYTHONUTF8", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
 
 def _wait_port(port: int, timeout: float = 20.0) -> bool:
     end = time.time() + timeout
