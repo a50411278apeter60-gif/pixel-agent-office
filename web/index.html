@@ -2694,6 +2694,14 @@ function agentAllTasks(a) {
   } catch (e) { return []; }
 }
 
+/* TOOL_META 정리: 혹시 섞여든 빈 항목 제거 (undefined.n 오류 방지) */
+try {
+  if (typeof TOOL_META !== 'undefined' && Array.isArray(TOOL_META)) {
+    const _ok = TOOL_META.filter(x => x && x.n);
+    if (_ok.length !== TOOL_META.length) { TOOL_META.length = 0; _ok.forEach(x => TOOL_META.push(x)); }
+  }
+} catch (e) {}
+
 function TPAR(t) { return (t && Array.isArray(t.p)) ? t.p : []; }
 
 const WORLD = {
