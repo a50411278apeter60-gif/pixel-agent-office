@@ -11,13 +11,14 @@
   :root{
     --ink:#1c1e2a; --cream:#fcf8ec; --panel:#181a26; --panel2:#222636; --panel3:#2e3448;
     --accent:#6ec8dc; --accent2:#e8966e; --dim:#969cb0; --green:#82f0aa; --red:#f09682;
+    --bg:#12141e; --canvas-filter:none;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
-  html,body{margin:0;height:100%;background:#12141e;color:var(--cream);
+  html,body{margin:0;height:100%;background:var(--bg,#12141e);color:var(--cream);
     font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans CJK KR",system-ui,-apple-system,sans-serif;
     overflow:hidden;overscroll-behavior:none;}
   #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;}
-  canvas#game{image-rendering:pixelated;image-rendering:crisp-edges;display:block;}
+  canvas#game{image-rendering:pixelated;image-rendering:crisp-edges;display:block;filter:var(--canvas-filter,none);}
 
   #top{position:fixed;top:0;left:0;right:0;height:48px;display:flex;align-items:center;
     gap:10px;padding:0 12px;background:rgba(24,26,38,.96);border-bottom:2px solid var(--accent);z-index:20;}
@@ -323,6 +324,18 @@
         </div>
       </div>
       <div class="sep"></div>
+      <div class="row"><label>테마 (사무실·화면 색)</label>
+        <select id="aTheme">
+          <option value="midnight">미드나잇 (기본)</option>
+          <option value="dusk">더스크 (보라 노을)</option>
+          <option value="daylight">데이라이트 (밝은 사무실)</option>
+          <option value="neon">네온 (사이버펑크)</option>
+          <option value="sakura">사쿠라 (분홍)</option>
+          <option value="forest">포레스트 (초록)</option>
+          <option value="mono">모노 (회색조)</option>
+        </select>
+        <div class="note" id="aThemeNote" style="margin-top:4px"></div>
+      </div>
       <div class="row"><label>고급 — 외부 서버 / 무료 API (직접 고를 때만)</label>
         <select id="aProvider">
           <option value="embedded">내장 모델 (기본)</option>
@@ -2400,6 +2413,32 @@ $('btnDash').onclick=dashOpen;
 $('dashNotify').onclick=askNotify;
 $('dashX').onclick=()=>{ $('mDash').classList.remove('show'); if(dashTimer){clearInterval(dashTimer); dashTimer=null;} };
 
+/* ----------------------------- 테마 ----------------------------- */
+const THEMES={
+  midnight:{bg:'#12141e',cream:'#fcf8ec',panel:'#181a26',panel2:'#222636',panel3:'#2e3448',accent:'#6ec8dc',accent2:'#e8966e',dim:'#969cb0',green:'#82f0aa',red:'#f09682',filter:'none'},
+  dusk:{bg:'#1a1226',cream:'#f6ecff',panel:'#241a35',panel2:'#2f2246',panel3:'#3d2d5a',accent:'#c9a2ff',accent2:'#ff9ecb',dim:'#a89ac2',green:'#9ef0c0',red:'#ff8f8f',filter:'hue-rotate(-20deg) saturate(1.1)'},
+  daylight:{bg:'#eef1f6',cream:'#1d2330',panel:'#ffffff',panel2:'#f2f5fa',panel3:'#dde3ee',accent:'#2f7fd1',accent2:'#e2703a',dim:'#5b6577',green:'#1f9d55',red:'#d64545',filter:'brightness(1.15) saturate(0.85)'},
+  neon:{bg:'#0a0a14',cream:'#e9fbff',panel:'#101024',panel2:'#171735',panel3:'#22224a',accent:'#00e5ff',accent2:'#ff2fb9',dim:'#7f8fb5',green:'#39ff9e',red:'#ff4d6d',filter:'hue-rotate(25deg) saturate(1.5) contrast(1.1)'},
+  sakura:{bg:'#fff3f7',cream:'#3a2430',panel:'#ffffff',panel2:'#ffe9f1',panel3:'#ffd4e3',accent:'#e0559a',accent2:'#f08a5d',dim:'#8a6a78',green:'#3fa96b',red:'#d94848',filter:'brightness(1.12) saturate(0.9) hue-rotate(-8deg)'},
+  forest:{bg:'#0d1512',cream:'#eaf7ef',panel:'#13201a',panel2:'#1a2b23',panel3:'#243a30',accent:'#7fdca0',accent2:'#d9c07a',dim:'#8aa79a',green:'#7fe0a0',red:'#e08a7a',filter:'hue-rotate(-30deg) saturate(0.95)'},
+  mono:{bg:'#141414',cream:'#f0f0f0',panel:'#1d1d1d',panel2:'#262626',panel3:'#333333',accent:'#d0d0d0',accent2:'#a8a8a8',dim:'#9a9a9a',green:'#c8c8c8',red:'#e0a0a0',filter:'grayscale(1) contrast(1.05)'}
+};
+function applyTheme(name){
+  const key=THEMES[name]?name:'midnight';
+  const t=THEMES[key], r=document.documentElement.style;
+  r.setProperty('--bg',t.bg); r.setProperty('--cream',t.cream); r.setProperty('--panel',t.panel);
+  r.setProperty('--panel2',t.panel2); r.setProperty('--panel3',t.panel3); r.setProperty('--accent',t.accent);
+  r.setProperty('--accent2',t.accent2); r.setProperty('--dim',t.dim); r.setProperty('--green',t.green);
+  r.setProperty('--red',t.red); r.setProperty('--canvas-filter',t.filter);
+  try{ document.body.style.background=t.bg; }catch(e){}
+  try{ storeSet('theme',key); }catch(e){}
+  const sel=$('aTheme'); if(sel) sel.value=key;
+  const note=$('aThemeNote'); if(note) note.textContent='테마: '+key+' · 화면과 사무실 색이 함께 바뀝니다';
+  try{ if(typeof renderAll==='function') renderAll(); }catch(e){}
+}
+window.__applyTheme=applyTheme;
+try{ applyTheme(storeGet('theme')||'midnight'); }catch(e){}
+
 /* ----------------------------- AI 설정 ----------------------------- */
 function normKey(k){
   return String(k||'').replace(/[\s\u200b]+/g,'').replace(/^Bearer/i,'').replace(/^["'`]|["'`]$/g,'').trim();
@@ -2460,6 +2499,7 @@ function openAI(){
   embUI();
   $('aModel').value=c.model;
   $('aKey').value=c.key;
+  try{ const ts=$('aTheme'); if(ts) ts.value=storeGet('theme')||'midnight'; }catch(e){}
   $('aiStatus').innerHTML=`<span class="sub">채팅 사용 설정: ${c.provider||'embedded'}${c.key?' · 키 저장됨':' · 키 없음'}</span>`;
   renderAiLog();
   $('mAI').classList.add('show');
@@ -2480,6 +2520,7 @@ function savePanelAI(quiet){
   }catch(e){}
 }
 $('aProvider').onchange=()=>savePanelAI(true);
+try{ const ts=$('aTheme'); if(ts) ts.onchange=()=>applyTheme(ts.value); }catch(e){}
 $('aModel').oninput=()=>savePanelAI(true);
 $('aKey').oninput=()=>savePanelAI(true);
 $('aClose').onclick=()=>{ savePanelAI(true); $('mAI').classList.remove('show'); };
