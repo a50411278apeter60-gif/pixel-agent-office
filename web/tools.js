@@ -290,7 +290,7 @@ const RUN = {
 
   /* ---- 개발: 모두 실제 명령 실행 (시뮬레이션 없음) ---- */
   async run_build(a, x) {
-    const custom = String(x.cmd || '').trim();
+    const custom = safeCmd(x.cmd);
     const cmd = custom || 'if [ -f package.json ]; then npm run build; elif [ -f pyproject.toml ] || [ -f setup.py ]; then python3 -m build; elif [ -f Makefile ]; then make; else echo "NO_BUILD_SYSTEM"; exit 2; fi';
     try {
       const st = await paoExec(cmd, safeCwd(x.cwd), 300);
@@ -304,7 +304,7 @@ const RUN = {
     } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
   async run_tests(a, x) {
-    const custom = String(x.cmd || '').trim();
+    const custom = safeCmd(x.cmd);
     const cmd = custom || 'if [ -f pytest.ini ] || [ -d tests ] || [ -f pyproject.toml ]; then python3 -m pytest -q; elif [ -f package.json ]; then npm test --silent; else echo "NO_TEST_SETUP"; exit 2; fi';
     try {
       const st = await paoExec(cmd, safeCwd(x.cwd), 300);
@@ -318,7 +318,7 @@ const RUN = {
     } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
   async check_ci(a, x) {
-    const cmd = String(x.cmd || '').trim() || 'gh run list --limit 5 2>&1 || echo "NO_GH"';
+    const cmd = safeCmd(x.cmd) || 'gh run list --limit 5 2>&1 || echo "NO_GH"';
     try {
       const st = await paoExec(cmd, '', 60);
       const out = String((st && st.stdout) || (st && st.stderr) || '').trim();
@@ -327,7 +327,7 @@ const RUN = {
     } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
   async deploy(a, x) {
-    const cmd = String(x.cmd || '').trim();
+    const cmd = safeCmd(x.cmd);
     if (!cmd) return { ok: false, msg: '실제 배포는 명령이 필요해요. 예: cmd="docker compose up -d" 또는 "npm run deploy". 가짜 배포는 하지 않습니다.' };
     try {
       const st = await paoExec(cmd, safeCwd(x.cwd), 600);
@@ -364,7 +364,7 @@ const RUN = {
     } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
   async restart_server(a, x) {
-    const cmd = String(x.cmd || '').trim();
+    const cmd = safeCmd(x.cmd);
     if (!cmd) return { ok: false, msg: '재시작할 서비스 명령이 필요해요. 예: cmd="pm2 restart all" 또는 "sudo systemctl restart nginx"' };
     try {
       const st = await paoExec(cmd, '', 120);
@@ -478,6 +478,16 @@ function execEnvInfo() {
   } catch (e) { return { kind: 'none', text: '셸 없음' }; }
 }
 window.__execEnvInfo = execEnvInfo;
+
+function safeCmd(v) {
+  let t = String(v == null ? '' : v).trim();
+  if (!t) return '';
+  if (/^(값|예|선택|없음|none|null|undefined|-|—|예:|예시)$/i.test(t)) return '';
+  t = t.replace(/^예\s*[:：]\s*/, '');
+  if (/^(빌드 돌려봐|테스트 돌려|배포해|PR 올려)$/.test(t)) return '';
+  return t;
+}
+window.__safeCmd = safeCmd;
 
 function safeCwd(v) {
   const t = String(v == null ? '' : v).trim();
@@ -964,7 +974,11 @@ function execTool(a, name, args) {
     else if (p[1] === 'float') { const n = parseFloat(v); clean[p[0]] = isNaN(n) ? (p[4] ?? 0) : n; }
     else if (p[1] === 'bool') clean[p[0]] = ['1', 'true', 'yes', 'y', '네'].includes(String(v).toLowerCase());
     else if (p[1] === 'enum' && p[5].length && !p[5].includes(v)) clean[p[0]] = p[4] ?? p[5][0];
-    else clean[p[0]] = String(v).trim();
+    else {
+      const sv = String(v).trim();
+      /* '값' 같은 안내문이 실제 인자로 들어오는 것을 막는다 */
+      clean[p[0]] = /^(값|예|선택|예:|예시)$/.test(sv) ? '' : sv;
+    }
   }
   let res;
   try { res = RUN[name](a, clean); } catch (e) { res = { ok: false, msg: '도구 실행 중 문제가 생겼어요.' }; }
@@ -1002,7 +1016,7 @@ function defaultArgs(t, a) {
     else if (n === 'env') out[n] = 'stage';
     else if (n === 'only_open') out[n] = true;
     else if (n === 'at') out[n] = '15:00';
-    else out[n] = FALLBACK_TEXT[n] != null ? FALLBACK_TEXT[n] : '값';
+    else out[n] = FALLBACK_TEXT[n] != null ? FALLBACK_TEXT[n] : '';
   }
   return out;
 }
