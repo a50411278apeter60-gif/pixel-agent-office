@@ -66,8 +66,11 @@ def _run_server(port: int, stop: threading.Event) -> None:
 
     try:
         loop.run_until_complete(main())
-    except Exception as exc:  # 서버가 죽어도 창은 남겨 원인을 볼 수 있게
-        _log("서버 오류: %s: %s" % (type(exc).__name__, exc))
+    except BaseException as exc:  # 서버가 죽어도 창은 남겨 원인을 볼 수 있게
+        import traceback
+        detail = traceback.format_exc()
+        _log("서버 오류: %s: %s\n%s" % (type(exc).__name__, exc, detail))
+        print("SERVER ERROR %s: %s\n%s" % (type(exc).__name__, exc, detail), flush=True)
     finally:
         loop.close()
 
