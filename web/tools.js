@@ -1567,10 +1567,16 @@ function appendToolAccordions() {
   }
   const list = document.getElementById('toolAccList');
   if (list) {
-    const wantKeys = ['__tasks'].concat((typeof agents !== 'undefined') ? agents.map(a => a.name) : []);
+    const wantKeys = ['__tasks', '__reports'].concat((typeof agents !== 'undefined') ? agents.map(a => a.name) : []);
     const have = Array.from(list.querySelectorAll('details[data-acc]')).map(d => d.getAttribute('data-acc'));
     const sameShape = have.length === wantKeys.length && wantKeys.every(k => have.indexOf(k) >= 0);
 
+    const bindReports = () => list.querySelectorAll('button[data-report]').forEach(b => {
+      b.onclick = () => {
+        const rec = (REPORTS || []).find(r => String(r.id) === String(b.getAttribute('data-report')));
+        if (rec) showReport(rec);
+      };
+    });
     const bindRetry = () => list.querySelectorAll('button[data-retry]').forEach(b => {
       b.onclick = () => {
         const id = b.getAttribute('data-retry');
@@ -1606,15 +1612,15 @@ function appendToolAccordions() {
             <div style="color:#cfe4f5">출력: ${escH(String(l.msg || '').slice(0, 400))}</div></div>`;
         }).join('') || '<div style="color:#7d8ba1;padding:4px 0">아직 도구 사용 기록이 없어요</div>';
       });
-      bindRetry();
+      bindRetry(); bindReports();
     } else {
       const sc = list.querySelector('div[data-scroll]');
       const keepTop = sc ? sc.scrollTop : 0;
-      list.innerHTML = openTaskPanel() + toolAccordions();
+      list.innerHTML = openTaskPanel() + (typeof reportsPanel === 'function' ? reportsPanel() : '') + toolAccordions();
       list.querySelectorAll('details[data-acc]').forEach(d => {
         d.addEventListener('toggle', () => accSave(d.getAttribute('data-acc'), d.open));
       });
-      bindRetry();
+      bindRetry(); bindReports();
       const sc2 = list.querySelector('div[data-scroll]');
       if (sc2) sc2.scrollTop = keepTop;
     }
@@ -1885,6 +1891,12 @@ async function runJob(a, t) {
     if (doneCall || dispatched || doneText || t.turns >= PAR_TURN_LIMIT) {
       t.done = true; t.doneAt = Date.now(); t.result = String(reply).slice(0, 400); t.progress = 100;
       try { a.state = 'idle'; } catch (e) {}
+      /* 실제 산출물 저장 + 상사 보고 */
+      try {
+        const rec = await saveDeliverables(a, t, reply, callsAll);
+        if (rec) bossReport(rec);
+        if (typeof toast === 'function') toast(`#${t.id} 완료 · 결과물 ${(rec.files || []).length}개 저장`);
+      } catch (e) {}
       try { if (typeof notifyWork === 'function') notifyWork(t); } catch (e) {}
     }
     try { saveChats(); saveOfficeState(); saveAgents(); } catch (e) {}
@@ -1984,6 +1996,174 @@ if (document.readyState === 'complete') { setTimeout(() => { try { clearAllRunni
 /* 기존 순차 재개는 병렬 실행기로 위임 */
 resumeOpenTasks = async function () { workTick(); return 0; };
 
+
+/* ================= 결과물(산출물) 저장 · 완료 보고 · 미리보기 ================= */
+const REPORTS_KEY = 'reports';
+let REPORTS = [];
+try { REPORTS = JSON.parse(storeGet(REPORTS_KEY) || '[]') || []; } catch (e) { REPORTS = []; }
+
+function slugify(t) {
+  return String(t || 'work').replace(/[^\w가-힣]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'work';
+}
+
+function extractCodeFiles(reply, task) {
+  const out = [];
+  const src = String(reply || '');
+  const re = /```([a-zA-Z0-9_+-]*)[ \t]*([^\n]*)\n([\s\S]*?)```/g;
+  let m;
+  const extMap = { javascript: 'js', js: 'js', python: 'py', py: 'py', html: 'html', css: 'css', json: 'json', typescript: 'ts', ts: 'ts', bash: 'sh', sh: 'sh', sql: 'sql', md: 'md' };
+  while ((m = re.exec(src))) {
+    const lang = (m[1] || 'txt').toLowerCase();
+    let name = String(m[2] || '').trim().split(/\s+/)[0] || '';
+    if (!name || !/^[\w.\-가-힣]+$/.test(name) || !/\.[a-z0-9]+$/i.test(name)) {
+      name = 'part' + (out.length + 1) + '.' + (extMap[lang] || 'txt');
+    }
+    out.push({ name, content: m[3] });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+async function writeProjectFile(relPath, content) {
+  const full = paoWsPath(relPath);
+  try {
+    if (PAO_OK && window.PAO && window.PAO.fileWrite) {
+      try { if (window.PAO.fileMkdir) window.PAO.fileMkdir(paoWsPath('project')); } catch (e) {}
+      if (window.PAO.fileWrite(full, content)) return full;
+    }
+  } catch (e) {}
+  /* 앱 파일 API가 없으면 셸로 저장 시도 (Termux/앱 셸/데스크톱 서버) */
+  try {
+    const dir = full.substring(0, full.lastIndexOf('/')) || '.';
+    const safe = String(content).replace(/PAOEOF/g, 'PAO_EOF');
+    await paoExec('mkdir -p ' + JSON.stringify(dir) + ' && cat > ' + JSON.stringify(full) + " <<'PAOEOF'\n" + safe + '\nPAOEOF', '', 60);
+  } catch (e) {}
+  try { storeSet('deliv:' + relPath, String(content).slice(0, 400000)); } catch (e) {}
+  return full;
+}
+
+function readProjectFile(relPath) {
+  try {
+    if (PAO_OK && window.PAO && window.PAO.fileRead) {
+      const t = window.PAO.fileRead(paoWsPath(relPath), 400000);
+      if (t) return t;
+    }
+  } catch (e) {}
+  try { return storeGet('deliv:' + relPath) || ''; } catch (e) { return ''; }
+}
+
+async function saveDeliverables(a, t, reply, calls) {
+  const stamp = new Date().toLocaleString('ko-KR');
+  const id = t.id;
+  const base = 'project/' + id + '-' + slugify(t.title);
+  const files = [];
+  /* 1) 응답 안의 코드 블록을 실제 파일로 저장 */
+  const codes = extractCodeFiles(reply, t);
+  for (const c of codes) {
+    const rel = base + '/' + c.name;
+    await writeProjectFile(rel, c.content);
+    files.push({ path: rel, kind: 'code', name: c.name, bytes: c.content.length });
+  }
+  /* 2) 작업 보고서 */
+  const steps = (calls || []).map((c, i) => `  ${i + 1}) ${c.tool} ${c.ok ? '✅' : '⚠️'} — ${String(c.msg || '').replace(/\n/g, ' ').slice(0, 200)}`).join('\n');
+  const report = [
+    `# #${id} ${t.title}`,
+    '',
+    `- 담당: ${t.owner}`,
+    `- 지시: ${t.by || '상사'}`,
+    `- 완료: ${stamp}`,
+    `- 턴 수: ${t.turns || 1}`,
+    '',
+    '## 지시서',
+    String(t.desc || t.title).slice(0, 1200),
+    '',
+    '## 실행한 도구',
+    steps || '  (도구 기록 없음)',
+    '',
+    '## 결과 요약',
+    String(reply || '').slice(0, 2000),
+    '',
+    '## 산출물 파일',
+    files.length ? files.map(f => `- ${f.path} (${f.bytes} bytes)`).join('\n') : '- (코드 블록 없음 · 텍스트 보고만)'
+  ].join('\n');
+  const relReport = base + '/REPORT.md';
+  await writeProjectFile(relReport, report);
+  files.push({ path: relReport, kind: 'report', name: 'REPORT.md', bytes: report.length });
+
+  t.files = files;
+  t.reportPath = relReport;
+  const rec = {
+    id, at: stamp, ts: Date.now(), owner: t.owner, by: t.by || '', title: t.title,
+    summary: String(reply || '').slice(0, 300), files, reportPath: relReport, projectPath: base
+  };
+  REPORTS.push(rec);
+  if (REPORTS.length > 60) REPORTS = REPORTS.slice(-60);
+  try { storeSet(REPORTS_KEY, REPORTS); } catch (e) {}
+  return rec;
+}
+
+/* 상사 보고: 완료된 작업을 상사 대화에 남긴다 */
+function bossReport(rec) {
+  try {
+    const boss = (typeof agents !== 'undefined') ? (agents.find(x => /상사|팀장|PM/.test(x.role || '')) || null) : null;
+    const fileList = (rec.files || []).filter(f => f.kind === 'code').map(f => f.name).join(', ');
+    const msg = `[완료 보고] #${rec.id} ${rec.title}\n· 담당: ${rec.owner}\n· 결과물: ${fileList || '보고서만'}\n· 저장 위치: ${rec.projectPath}/\n· 요약: ${String(rec.summary || '').slice(0, 160)}`;
+    if (boss) {
+      boss.history.push({ role: 'assistant', content: msg, at: Date.now() });
+      try { boss.say(`보고: #${rec.id} 완료`, 7); } catch (e) {}
+    }
+    WORLD.notice = `완료 보고: #${rec.id} ${String(rec.title).slice(0, 18)}`; WORLD.noticeT = 6;
+    try { saveChats(); } catch (e) {}
+  } catch (e) {}
+}
+
+/* 미리보기 모달 */
+function showReport(rec) {
+  try {
+    const old = document.getElementById('paoPreview'); if (old) old.remove();
+    const d = document.createElement('div');
+    d.id = 'paoPreview';
+    d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(6,10,18,.92);padding:14px;overflow:auto;color:#dbe9f7;font-size:12px';
+    const body = readProjectFile(rec.reportPath) || (String(rec.summary || '') + '\n\n(보고서 파일을 읽지 못했어요)');
+    const files = (rec.files || []).map(f => `<div style="border-top:1px solid #26314a;padding:4px 0">
+      <b>${escH(f.name)}</b> <span style="color:#8fa2ba">${escH(f.path)} · ${f.bytes} bytes</span>
+      <button data-view="${escH(f.path)}" style="margin-left:6px;font-size:10px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 6px">열기</button></div>`).join('');
+    d.innerHTML = `<div style="max-width:900px;margin:0 auto">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <b style="font-size:14px">📦 #${rec.id} ${escH(rec.title)}</b>
+        <span style="color:#8fa2ba">${escH(rec.owner)} · ${escH(rec.at)}</span>
+        <button id="pvClose" style="margin-left:auto;background:#2a3242;color:#dbe9f7;border:1px solid #3d4a63;border-radius:7px;padding:4px 10px">닫기</button>
+      </div>
+      <div style="margin-bottom:8px">${files || '<span style="color:#8fa2ba">파일 없음</span>'}</div>
+      <pre id="pvBody" style="white-space:pre-wrap;background:#0f1520;border:1px solid #26314a;border-radius:8px;padding:10px;line-height:1.5">${escH(body)}</pre>
+    </div>`;
+    document.body.appendChild(d);
+    document.getElementById('pvClose').onclick = () => d.remove();
+    d.querySelectorAll('button[data-view]').forEach(b => {
+      b.onclick = () => {
+        const txt = readProjectFile(b.getAttribute('data-view'));
+        const pre = document.getElementById('pvBody');
+        if (pre) pre.textContent = txt || '(파일 내용을 읽지 못했어요)';
+      };
+    });
+  } catch (e) { if (typeof toast === 'function') toast('미리보기 실패: ' + e.message); }
+}
+window.__showReport = showReport;
+
+function reportsPanel() {
+  const list = (REPORTS || []).slice(-12).reverse();
+  if (!list.length) return '';
+  const rows = list.map(r => `<div style="display:flex;gap:6px;align-items:center;border-top:1px solid #263043;padding:3px 0">
+    <span style="color:#9fd0ff;font-weight:700;flex:none">#${r.id}</span>
+    <span style="flex:1;color:#cfe4f5">${escH(String(r.title).slice(0, 26))} <span style="color:#7d8ba1">· ${escH(r.owner)} · 파일 ${(r.files || []).length}</span></span>
+    <button data-report="${r.id}" style="flex:none;font-size:9.5px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 6px">미리보기</button>
+  </div>`).join('');
+  return `<details data-acc="__reports" ${ACC_OPEN['__reports'] ? 'open' : ''} style="margin-top:6px;background:#141a26;border:1px solid #263043;border-radius:8px;padding:6px 8px">
+    <summary style="cursor:pointer;font-size:11px;color:#dbe9f7;font-weight:700">📦 완료 보고 <span data-count>${list.length}</span>건 · 결과물 미리보기</summary>
+    <div data-body style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${rows}</div></details>`;
+}
+window.__reportsPanel = reportsPanel;
+
 /* ================= 업무 폭주 정리 ================= */
 function isJunkTitle(t) {
   const s = String(t || '');
@@ -2020,3 +2200,66 @@ function dedupeTasks(verbose) {
 }
 window.__dedupeTasks = dedupeTasks;
 window.addEventListener('load', () => { setTimeout(() => { try { dedupeTasks(false); } catch (e) {} }, 1500); });
+/* ---------- 추가 실제 개발 도구 (모두 진짜 명령 실행) ---------- */
+function execMsg(label, st) {
+  const out = String((st && (st.stdout || '')) || '').trim();
+  const err = String((st && st.stderr) || '').trim();
+  const ok = !!(st && st.exitCode === 0);
+  const body = (out + (err ? '\n[stderr] ' + err : '')).trim().slice(0, 800);
+  return { ok, msg: `${label} (exit ${st && st.exitCode})${body ? '\n' + body : ''}` };
+}
+RUN.git_add_commit = async (a, x) => {
+  const msg = String(x.message || '').trim() || 'update';
+  try { return execMsg('git commit', await paoExec('git add -A && git commit -m ' + JSON.stringify(msg) + ' 2>&1', safeCwd(x.cwd), 120)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.git_log = async (a, x) => {
+  try { return execMsg('git log', await paoExec('git log --oneline -n ' + (Number(x.n) || 10), safeCwd(x.cwd), 60)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.git_branch = async (a, x) => {
+  const name = String(x.name || '').trim();
+  const cmd = name ? 'git checkout -b ' + JSON.stringify(name) + ' 2>&1' : 'git branch -a';
+  try { return execMsg(name ? 'git checkout -b' : 'git branch', await paoExec(cmd, safeCwd(x.cwd), 60)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.git_push = async (a, x) => {
+  const remote = String(x.remote || 'origin').trim();
+  const br = String(x.branch || '').trim();
+  const cmd = br ? `git push ${remote} ${br} 2>&1` : `git push ${remote} HEAD 2>&1`;
+  try { return execMsg('git push', await paoExec(cmd, '', 180)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.npm_install = async (a, x) => {
+  const pkg = String(x.pkg || '').trim();
+  try { return execMsg('npm install', await paoExec('npm install ' + pkg + ' 2>&1', safeCwd(x.cwd), 300)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.node_run = async (a, x) => {
+  const pth = String(x.path || '').trim();
+  if (!pth) return { ok: false, msg: '실행할 파일 경로가 필요해요.' };
+  try { return execMsg('node ' + pth, await paoExec('node ' + JSON.stringify(pth) + ' 2>&1', safeCwd(x.cwd), 120)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.find_grep = async (a, x) => {
+  const pat = String(x.pattern || '').trim();
+  if (!pat) return { ok: false, msg: '검색어가 필요해요.' };
+  try { return execMsg('grep ' + pat, await paoExec('grep -rn --exclude-dir=.git ' + JSON.stringify(pat) + ' ' + JSON.stringify(String(x.path || '.')) + ' 2>&1 | head -40', '', 60)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.disk_usage = async (a, x) => {
+  try { return execMsg('df -h', await paoExec('df -h ' + JSON.stringify(String(x.path || '/')) + ' 2>&1', '', 30)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.process_list = async (a, x) => {
+  const f = String(x.filter || '').trim();
+  const cmd = f ? 'ps -A 2>/dev/null | grep ' + JSON.stringify(f) + ' | head -30 || ps | grep ' + JSON.stringify(f) : 'ps -A 2>/dev/null | head -40 || ps | head -40';
+  try { return execMsg('ps', await paoExec(cmd, '', 30)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
+RUN.http_get = async (a, x) => {
+  const url = String(x.url || '').trim();
+  if (!url) return { ok: false, msg: 'URL이 필요해요.' };
+  try { return execMsg('GET ' + url, await paoExec('curl -s -m 12 -w "\n[HTTP %{http_code}]" ' + JSON.stringify(url), '', 20)); }
+  catch (e) { return { ok: false, msg: String(e.message || e) }; }
+};
