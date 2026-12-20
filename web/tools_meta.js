@@ -13,5 +13,7 @@ const TOOL_META=[{"n": "move_to_desk","c": "이동","d": "자기 책상으로 �
 {"n": "find_grep", "c": "실행", "d": "폴더에서 문자열을 검색한다 (grep -rn)", "p": [["pattern", "str", "찾을 문자열", true, null, []], ["path", "str", "검색 폴더", false, ".", []]], "tr": ["grep|찾아|검색해"], "u": "TODO 찾아줘", "m": false},
 {"n": "disk_usage", "c": "실행", "d": "디스크 사용량을 확인한다 (df -h)", "p": [["path", "str", "경로", false, "/", []]], "tr": ["디스크|용량|df"], "u": "디스크 용량 보여줘", "m": false},
 {"n": "process_list", "c": "실행", "d": "실행 중인 프로세스를 본다 (ps)", "p": [["filter", "str", "필터 문자열", false, null, []]], "tr": ["프로세스|ps|실행 중인"], "u": "프로세스 목록", "m": false},
-{"n": "http_get", "c": "실행", "d": "URL을 실제로 요청해 상태코드와 본문을 본다", "p": [["url", "str", "주소", true, null, []]], "tr": ["http|url ?확인|요청해"], "u": "https://example.com 확인", "m": false}
+{"n": "http_get", "c": "실행", "d": "URL을 실제로 요청해 상태코드와 본문을 본다", "p": [["url", "str", "주소", true, null, []]], "tr": ["http|url ?확인|요청해"], "u": "https://example.com 확인", "m": false},
+{"n": "use_furniture", "c": "이동", "d": "사무실 가구를 실제로 사용한다(책상·커피·소파·화이트보드·프린터 등)", "p": [["furniture", "str", "가구 id", true, null, []]], "tr": ["소파|화이트보드|프린터|정수기|가구"], "u": "소파에서 쉬어", "m": false},
+{"n": "list_furniture", "c": "정보", "d": "사무실 가구 목록과 상호작용 정보를 보여준다", "p": [], "tr": ["가구 ?목록"], "u": "가구 뭐 있어", "m": false}
 ]

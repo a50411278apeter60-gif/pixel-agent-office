@@ -2277,3 +2277,65 @@ RUN.http_get = async (a, x) => {
   try { return execMsg('GET ' + url, await paoExec('curl -s -m 12 -w "\n[HTTP %{http_code}]" ' + JSON.stringify(url), '', 20)); }
   catch (e) { return { ok: false, msg: String(e.message || e) }; }
 };
+
+/* =========================================================================
+   원본 pixel-agents core/furniture 이식 — 가구 매니페스트 + 상호작용 규칙
+   · interactive 블록: agentUse(workstation) · label(이름/조건부 줄) · panel · states
+   · 원본과 같은 단일 검증기(validateFurniture)를 모든 가구가 통과한다
+   ========================================================================= */
+const FURNITURE_CONDITIONS = ['always', 'agent-working', 'agent-resting', 'agent-absent', 'has-task'];
+const FURNITURE = [
+  { id: 'desk', name: '책상', w: 2, h: 1, interactive: { agentUse: 'workstation', label: { name: '작업 책상', lines: [{ text: '코딩 중', when: 'agent-working' }, { text: '비어 있음', when: 'always' }] }, panel: 'terminal' } },
+  { id: 'chair', name: '의자', w: 1, h: 1, interactive: { agentUse: 'workstation' } },
+  { id: 'monitor', name: '모니터', w: 1, h: 1, interactive: { label: { name: '모니터', lines: [{ text: '빌드 로그', when: 'agent-working' }] }, panel: 'terminal' } },
+  { id: 'coffee', name: '커피 머신', w: 1, h: 1, interactive: { label: { name: '커피', lines: [{ text: '추출 중', when: 'agent-resting' }] }, states: [{ state: 'steam', when: 'agent-resting' }] } },
+  { id: 'sofa', name: '소파', w: 2, h: 1, interactive: { agentUse: 'rest', label: { name: '휴식', lines: [{ text: '쉬는 중', when: 'agent-resting' }] } } },
+  { id: 'whiteboard', name: '화이트보드', w: 2, h: 1, interactive: { label: { name: '화이트보드', lines: [{ text: '할 일', when: 'has-task' }] } } },
+  { id: 'printer', name: '프린터', w: 1, h: 1, interactive: { label: { name: '프린터', lines: [{ text: '인쇄 중', when: 'always' }] } } },
+  { id: 'cooler', name: '정수기', w: 1, h: 1, interactive: { label: { name: '정수기', lines: [{ text: '물 보충', when: 'always' }] } } },
+  { id: 'plant', name: '화분', w: 1, h: 1, interactive: {} },
+  { id: 'bookshelf', name: '책장', w: 2, h: 1, interactive: { label: { name: '책장', lines: [{ text: '문서', when: 'always' }] } } }
+];
+
+function validateFurniture(man) {
+  const out = { id: String(man && man.id || ''), name: String(man && man.name || ''), w: Math.max(1, Number(man && man.w) || 1), h: Math.max(1, Number(man && man.h) || 1), interactive: null };
+  const it = man && man.interactive;
+  if (!it || typeof it !== 'object') return out;
+  const norm = {};
+  if (it.agentUse === 'workstation' || it.agentUse === 'rest') norm.agentUse = it.agentUse;
+  if (it.panel === 'terminal') norm.panel = 'terminal';
+  if (it.label && typeof it.label === 'object') {
+    const lines = Array.isArray(it.label.lines) ? it.label.lines.filter(l => l && typeof l.text === 'string') : [];
+    const ok = lines.filter(l => FURNITURE_CONDITIONS.includes(l.when || 'always')).map(l => ({ text: String(l.text).slice(0, 40), when: l.when || 'always' }));
+    if (String(it.label.name || '').trim()) norm.label = { name: String(it.label.name).slice(0, 30), lines: ok };
+  }
+  if (Array.isArray(it.states)) {
+    const st = it.states.filter(x => x && x.state && FURNITURE_CONDITIONS.includes(x.when || 'always')).map(x => ({ state: String(x.state).slice(0, 20), when: x.when || 'always' }));
+    if (st.length) norm.states = st;
+  }
+  out.interactive = Object.keys(norm).length ? norm : null;
+  return out;
+}
+const FURNITURE_CATALOG = FURNITURE.map(validateFurniture);
+function furnitureById(id) { return FURNITURE_CATALOG.find(f => f.id === id) || null; }
+function furnitureLabelFor(id, facts) {
+  const f = furnitureById(id);
+  if (!f || !f.interactive || !f.interactive.label) return '';
+  const line = (f.interactive.label.lines || []).find(l => l.when === 'always' || (facts || {})[l.when]);
+  return f.interactive.label.name + (line ? ' · ' + line.text : '');
+}
+window.__furniture = { catalog: FURNITURE_CATALOG, validate: validateFurniture, labelFor: furnitureLabelFor };
+
+/* 가구를 실제로 쓰는 도구 — 이동/상태가 진짜로 바뀐다 */
+RUN.use_furniture = (a, x) => {
+  const id = String(x.furniture || x.id || '').trim();
+  const f = furnitureById(id);
+  if (!f) return { ok: false, msg: '그런 가구가 없어요: ' + id + ' (가능: ' + FURNITURE_CATALOG.map(v => v.id).join(', ') + ')' };
+  if (id === 'coffee') return RUN.move_to_coffee(a, x);
+  if (id === 'desk' || id === 'chair' || id === 'monitor') return RUN.move_to_desk(a, x);
+  if (id === 'sofa') { a.path = []; a.state = 'rest'; a.timer = 30; a.say('소파에서 쉽니다 🛋'); return { ok: true, msg: a.name + '이(가) 소파에서 휴식합니다.' }; }
+  walkTo(a, meetingPoint(), 'meeting');
+  a.say(f.name + ' 사용 중');
+  return { ok: true, msg: a.name + '이(가) ' + f.name + ' 쪽으로 이동했어요.' };
+};
+RUN.list_furniture = () => ({ ok: true, msg: FURNITURE_CATALOG.map(f => f.id + '(' + f.name + (f.interactive && f.interactive.agentUse ? '·' + f.interactive.agentUse : '') + ')').join(', ') });
