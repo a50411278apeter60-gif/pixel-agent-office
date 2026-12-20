@@ -1,46 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
-    package="com.pixeloffice.agent"
-    android:versionCode="1"
-    android:versionName="1.0">
+    package="com.pixelagents.office"
+    android:versionCode="34"
+    android:versionName="4.4">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- /sdcard/project 에 작업 파일 저장 -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
-
-    <!-- Termux 연동: 안드로이드에서도 셸/파이썬/pip 실행 -->
+    <!-- 결과물 파일 저장: API 30+ 는 모든 파일 접근, 그 이하는 저장소 런타임 권한 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Termux 안에서 python·pip·git 을 실제로 실행(Termux 설치 + allow-external-apps=true 필요) -->
+    <!-- Termux APK 를 내려받아 시스템 설치 화면으로 넘긴다(조용한 설치는 안드로이드가 금지) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
-    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
-
     <queries>
         <package android:name="com.termux" />
-        <intent>
-            <action android:name="com.termux.RUN_COMMAND" />
-        </intent>
     </queries>
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
 
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
-        android:usesCleartextTraffic="true"
-        android:networkSecurityConfig="@xml/network_security_config"
-        android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
+        android:label="Pixel Agents"
         android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
-        android:allowBackup="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@android:style/Theme.Black.NoTitleBar">
         <activity
             android:name=".MainActivity"
-            android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
-            android:screenOrientation="fullSensor">
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="com.pixelagents.office.apk"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <service android:name=".OfficeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

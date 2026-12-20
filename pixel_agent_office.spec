@@ -1,42 +1,29 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""
-PyInstaller 빌드 스펙 -- Pixel Agent Office
-사용법:
-    pip install -r requirements.txt
-    pyinstaller pixel_agent_office.spec
-결과물:
-    Windows -> dist/pixel_agent_office.exe  (단일 실행 파일, 콘솔 창 없음)
-    Linux   -> dist/pixel_agent_office
-    macOS   -> dist/pixel_agent_office
-"""
-
+"""Pixel Agent Office — Windows onefile EXE (PyInstaller)."""
 import os
+from PyInstaller.utils.hooks import collect_submodules
 
-SEP = ";" if os.name == "nt" else ":"
+hidden = [
+    "server", "ai_config", "prompts", "tools_extra", "external_assets", "assets",
+] + collect_submodules("core")
 
 datas = [
-    (os.path.join("web", "index.html"), "web"),
-    (os.path.join("assets", "icon.png"), "assets"),
+    ("web", "web"),
+    ("data/layout.json", "data"),
+    ("data/character_profiles.json", "data"),
 ]
-if os.name == "nt":
-    datas.append((os.path.join("assets", "icon.ico"), "assets"))
-
-icon_file = os.path.join("assets", "icon.ico") if os.name == "nt" else None
 
 a = Analysis(
-    ["main.py"],
-    pathex=[],
+    ["exe_main.py"],
+    pathex=[os.path.abspath(".")],
     binaries=[],
     datas=datas,
-    hiddenimports=["ai_client", "office", "agents", "ui", "custom", "settings", "sprite",
-                    "gallery", "tools", "tool_agent", "local_llm"],
+    hiddenimports=hidden,
     hookspath=[],
-    hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "unittest", "pydoc_data", "test"],
+    excludes=["pygame", "matplotlib", "numpy", "pandas", "PyQt5", "PySide6", "tkinter.test"],
     noarchive=False,
 )
-
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -52,11 +39,10 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,          # 콘솔 창 없이 게임 창만 뜬다
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=icon_file,
 )

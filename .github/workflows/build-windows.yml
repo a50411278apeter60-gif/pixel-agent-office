@@ -8,7 +8,7 @@ on:
       - '**.spec'
       - 'requirements.txt'
       - 'web/**'
-      - 'assets/**'
+      - 'data/**'
       - '.github/workflows/**'
   workflow_dispatch:
 
@@ -31,6 +31,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
+
+      - name: Source smoke test (server API)
+        run: python exe_main.py --selftest --port 8770
 
       - name: Build EXE
         run: python -m PyInstaller --noconfirm --clean pixel_agent_office.spec
@@ -44,6 +48,13 @@ jobs:
           }
           $f = Get-Item "dist/pixel_agent_office.exe"
           "size = {0:N1} MB" -f ($f.Length / 1MB)
+
+      - name: Frozen EXE smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist/pixel_agent_office.exe" -ArgumentList "--selftest","--port","8771" -PassThru -Wait
+          "exit = $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Write-Error "frozen selftest failed"; exit 1 }
 
       - name: Upload EXE
         uses: actions/upload-artifact@v4

@@ -1,12 +1,5 @@
 #!/usr/bin/env bash
-# =============================================================================
-# Pixel Agent Office -- Android APK 빌드 스크립트 (Gradle 없이 SDK 도구만 사용)
-# 필요: JDK 17+, Android SDK build-tools 34.x, platforms/android-33
-#   export ANDROID_SDK=/path/to/android-sdk
-#   export JAVA_HOME=/path/to/jdk
-# 실행: bash build_apk.sh
-# 결과: pixel-agent-office.apk
-# =============================================================================
+# Pixel Agents (원본 webview UI) Android APK — Gradle 없이 SDK 도구만 사용
 set -e
 cd "$(dirname "$0")"
 
@@ -16,71 +9,62 @@ BT="${BT_DIR:-$SDK/build-tools/34.0.0}"
 PLATFORM="${PLATFORM_JAR:-$SDK/platforms/android-33/android.jar}"
 export PATH="$JAVA_HOME/bin:$PATH"
 OUT="build"
-APK_NAME="pixel-agent-office.apk"
+APK="pixel-agents.apk"
 
-[ -x "$JAVA_HOME/bin/javac" ] || { echo "[!] JAVA_HOME 을 JDK 경로로 지정하세요"; exit 1; }
-[ -f "$PLATFORM" ] || { echo "[!] $PLATFORM 이 없습니다 (Android SDK platform 33 필요)"; exit 1; }
+[ -x "$JAVA_HOME/bin/javac" ] || { echo "[!] JAVA_HOME 필요"; exit 1; }
+[ -f "$PLATFORM" ] || { echo "[!] android.jar 필요"; exit 1; }
 
-python3 -c "import shutil; shutil.rmtree('$OUT', ignore_errors=True)"
-mkdir -p "$OUT/gen" "$OUT/obj" "$OUT/dex"
+python3 -c "import shutil; shutil.rmtree('build', ignore_errors=True)"
+mkdir -p "$OUT/gen" "$OUT/obj" "$OUT/dex" assets
 
-echo "[1/6] HTML 자산 동기화"
-mkdir -p assets/vendor
-cp ../web/index.html assets/index.html
-# 내장 모델 런타임(WASM)도 앱에 포함한다 (앱이 직접 로컬 모델을 띄우기 위해)
-cp ../web/vendor/wllama.js assets/vendor/wllama.js
-cp ../web/vendor/wllama.wasm assets/vendor/wllama.wasm
+echo "[1/6] 원본 webview 빌드 산출물 동기화"
+find assets -mindepth 1 -delete
+cp -r ../web/. assets/
+# 원본 프롬프트(그대로) + 추가 도구 설명: 앱의 기본 시스템 프롬프트
+cp ../base_prompt.txt assets/base_prompt.txt 2>/dev/null || cp ../../base_prompt.txt assets/base_prompt.txt 2>/dev/null || true
+find assets -maxdepth 1 -name "office-simple.html" -delete
+find assets -maxdepth 1 -name "preview.png" -delete
+find assets -maxdepth 1 -name "ui-original.png" -delete
 
-echo "[2/6] 리소스 컴파일 (aapt2)"
+echo "[1b/7] 프로토콜 스냅샷 생성 (파이썬 백엔드와 동일)"
+python3 ../tools/gen_snapshot.py assets/protocol
+
+echo "[2/6] 리소스 컴파일"
 "$BT/aapt2" compile --dir res -o "$OUT/res.zip"
 
-echo "[3/6] 리소스 링크 + assets 패키징 (aapt2 link)"
-"$BT/aapt2" link \
-  -o "$OUT/base.apk" \
-  -I "$PLATFORM" \
-  --manifest AndroidManifest.xml \
-  -R "$OUT/res.zip" \
-  --java "$OUT/gen" \
-  --min-sdk-version 21 \
-  --target-sdk-version 33 \
-  --version-code 1 --version-name 1.0 \
-  -A assets \
-  --auto-add-overlay
+echo "[3/6] 리소스 링크 + assets 패키징"
+"$BT/aapt2" link -o "$OUT/base.apk" -I "$PLATFORM" \
+  --manifest AndroidManifest.xml -A assets --java "$OUT/gen" "$OUT/res.zip"
 
-echo "[4/6] 자바 컴파일 (javac -> d8)"
-"$JAVA_HOME/bin/javac" -source 11 -target 11 -nowarn -Xlint:-options \
-  -classpath "$PLATFORM" \
-  -d "$OUT/obj" \
-  $(find java "$OUT/gen" -name "*.java")
+echo "[4/6] 자바 컴파일"
+"$JAVA_HOME/bin/javac" -source 8 -target 8 -bootclasspath "$PLATFORM" \
+  -d "$OUT/obj" $(find "$OUT/gen" java -name '*.java') 2>&1 | grep -v "bootstrap class path" || true
 
-"$BT/d8" --lib "$PLATFORM" --min-api 21 --output "$OUT/dex" $(find "$OUT/obj" -name "*.class")
+echo "[5/6] dex 변환"
+"$BT/d8" --lib "$PLATFORM" --output "$OUT/dex" $(find "$OUT/obj" -name '*.class')
 
-echo "[5/6] classes.dex 삽입 + zipalign"
-python3 - "$OUT/base.apk" "$OUT/dex/classes.dex" <<'PY'
-import shutil, sys, zipfile
-apk, dex = sys.argv[1], sys.argv[2]
-tmp = apk + ".tmp"
-with zipfile.ZipFile(apk) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+echo "[6/7] classes.dex 삽입"
+python3 - "$OUT" <<'PYDEX'
+import sys, zipfile, shutil, os
+out = sys.argv[1]
+src, dex, dst = os.path.join(out,'base.apk'), os.path.join(out,'dex','classes.dex'), os.path.join(out,'unsigned.apk')
+with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED) as zout:
     for item in zin.infolist():
+        if item.filename == 'classes.dex':
+            continue
         zout.writestr(item, zin.read(item.filename))
-    zout.write(dex, "classes.dex")
-shutil.move(tmp, apk)
-print("   classes.dex added")
-PY
+    zout.write(dex, 'classes.dex')
+print('  dex 삽입 완료')
+PYDEX
 
-"$BT/zipalign" -f -p 4 "$OUT/base.apk" "$OUT/aligned.apk"
-
-echo "[6/6] 서명 (apksigner, 디버그 키)"
-if [ ! -f debug.keystore ]; then
-  "$JAVA_HOME/bin/keytool" -genkeypair -v \
-    -keystore debug.keystore -storepass android -keypass android \
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
-fi
-"$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --ks-key-alias androiddebugkey --min-sdk-version 21 \
-  --out "$APK_NAME" "$OUT/aligned.apk"
-"$BT/apksigner" verify --print-certs "$APK_NAME" | head -4
-
-ls -lh "$APK_NAME"
-echo "완료: $(pwd)/$APK_NAME"
+echo "[7/7] 정렬 + 서명(v1+v2+v3)"
+cd "$OUT"
+"$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
+rm -f "../$APK"
+"$BT/apksigner" sign --ks ../debug.keystore --ks-pass pass:android --key-pass pass:android \
+  --ks-key-alias androiddebugkey \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  --out "../$APK" aligned.apk
+cd ..
+"$BT/apksigner" verify --verbose "$APK" | head -6
+echo "완료: $(pwd)/$APK ($(du -h "$APK" | cut -f1))"

@@ -1,0 +1,288 @@
+"""AI 모델 연동 설정 — OpenAI 호환(base_url + api key + 모델명).
+
+어떤 서비스든 OpenAI 호환 엔드포인트면 그대로 붙는다.
+  OpenRouter  https://openrouter.ai/api/v1
+  OpenAI      https://api.openai.com/v1
+  Groq        https://api.groq.com/openai/v1
+  Together    https://api.together.xyz/v1
+  Ollama      http://127.0.0.1:11434/v1     (무료 로컬)
+  LM Studio   http://127.0.0.1:1234/v1      (무료 로컬)
+  Gemini      https://generativelanguage.googleapis.com/v1beta/openai
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+PATH = DATA / "ai_settings.json"
+
+PRESETS: dict[str, dict[str, Any]] = {
+    "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1",
+                   "model": "google/gemini-2.0-flash-exp:free", "needs_key": True},
+    "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1",
+               "model": "gpt-4o-mini", "needs_key": True},
+    "groq": {"label": "Groq (무료 티어)", "base_url": "https://api.groq.com/openai/v1",
+             "model": "llama-3.3-70b-versatile", "needs_key": True},
+    "together": {"label": "Together AI", "base_url": "https://api.together.xyz/v1",
+                 "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo-Free", "needs_key": True},
+    "gemini": {"label": "Google Gemini (OpenAI 호환)",
+               "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+               "model": "gemini-2.0-flash", "needs_key": True},
+    "ollama": {"label": "Ollama (로컬·무료)", "base_url": "http://127.0.0.1:11434/v1",
+               "model": "qwen2.5:3b", "needs_key": False},
+    "lmstudio": {"label": "LM Studio (로컬·무료)", "base_url": "http://127.0.0.1:1234/v1",
+                 "model": "local-model", "needs_key": False},
+    "custom": {"label": "직접 입력", "base_url": "", "model": "", "needs_key": True},
+}
+
+DEFAULT = {"provider": "openrouter", "base_url": PRESETS["openrouter"]["base_url"],
+           "api_key": "", "model": PRESETS["openrouter"]["model"],
+           "temperature": 0.7, "max_tokens": 1024}
+
+
+def load() -> dict:
+    try:
+        d = json.loads(PATH.read_text("utf-8"))
+        out = dict(DEFAULT)
+        out.update({k: v for k, v in d.items() if v is not None})
+        return out
+    except Exception:
+        return dict(DEFAULT)
+
+
+def save(cfg: dict) -> dict:
+    cur = load()
+    for k in ("provider", "base_url", "api_key", "model", "temperature", "max_tokens"):
+        if k in cfg and cfg[k] is not None:
+            cur[k] = cfg[k]
+    cur["base_url"] = str(cur.get("base_url") or "").rstrip("/")
+    DATA.mkdir(parents=True, exist_ok=True)
+    PATH.write_text(json.dumps(cur, ensure_ascii=False, indent=2), "utf-8")
+    return cur
+
+
+def masked(cfg: dict) -> dict:
+    """화면에 보낼 때 키는 가린다."""
+    out = dict(cfg)
+    k = str(out.get("api_key") or "")
+    out["api_key_set"] = bool(k)
+    out["api_key_preview"] = (k[:6] + "…" + k[-4:]) if len(k) > 12 else ("설정됨" if k else "")
+    out["api_key"] = ""
+    return out
+
+
+def _url(base: str, path: str) -> str:
+    b = (base or "").rstrip("/")
+    if b.endswith("/chat/completions"):
+        return b
+    return b + path
+
+
+async def chat(messages: list[dict], cfg: dict | None = None, timeout: int = 90) -> dict:
+    """OpenAI 호환 /chat/completions 호출. 실제 오류를 그대로 돌려준다."""
+    cfg = cfg or load()
+    base, model, key = cfg.get("base_url", ""), cfg.get("model", ""), cfg.get("api_key", "")
+    if not base:
+        return {"ok": False, "error": "base_url 이 비어 있습니다"}
+    if not model:
+        return {"ok": False, "error": "모델명이 비어 있습니다"}
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    body = {"model": model, "messages": messages,
+            "temperature": float(cfg.get("temperature", 0.7)),
+            "max_tokens": int(cfg.get("max_tokens", 1024))}
+    url = _url(base, "/chat/completions")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+            async with s.post(url, headers=headers, json=body) as r:
+                text = await r.text()
+                if r.status >= 400:
+                    try:
+                        j = json.loads(text)
+                        msg = (j.get("error") or {}).get("message") if isinstance(j.get("error"), dict) else j.get("error")
+                    except Exception:
+                        msg = None
+                    return {"ok": False, "status": r.status, "url": url,
+                            "error": msg or text[:400]}
+                j = json.loads(text)
+                choice = (j.get("choices") or [{}])[0]
+                content = (choice.get("message") or {}).get("content") or choice.get("text") or ""
+                return {"ok": True, "status": r.status, "url": url, "model": j.get("model", model),
+                        "reply": content, "usage": j.get("usage")}
+    except Exception as e:
+        return {"ok": False, "url": url, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+async def test(cfg: dict | None = None) -> dict:
+    return await chat([{"role": "user", "content": "핑. 한 단어로만 답해줘."}], cfg, timeout=45)
+
+
+# ── 도구를 연속해서 쓰는 채팅 ────────────────────────────────
+MAX_STEPS = 5
+
+
+def tool_schema() -> list:
+    """모델에게 줄 OpenAI function 도구 목록(실제 실행되는 도구만)."""
+    out = []
+    try:
+        from . import tools_extra
+        for t in tools_extra.TOOLS:
+            props, req = {}, []
+            for a in t.get("args") or []:
+                name, default, desc = (list(a) + ["", "", ""])[:3]
+                props[name] = {"type": "string", "description": desc + ((" (기본 %s)" % default) if default else "")}
+            out.append({"type": "function", "function": {
+                "name": t["name"], "description": "%s — %s" % (t.get("desc", ""), t.get("cmd", "")),
+                "parameters": {"type": "object", "properties": props, "required": req}}})
+    except Exception:
+        pass
+    try:  # 파일 IO·터미널·파이썬·pip·git (앱의 DevTools 와 같은 이름)
+        from . import devtools
+        out.extend(devtools.schema())
+    except Exception:
+        pass
+    return out
+
+
+def _run_tool(name: str, args: dict) -> str:
+    """도구를 실제로 실행하고 모델에게 돌려줄 텍스트를 만든다."""
+    try:
+        from . import devtools
+        if name in devtools.NAMES:
+            return devtools.run(name, args or {})
+    except Exception as exc:
+        return "실행 실패(%s): %s: %s" % (name, type(exc).__name__, exc)
+    try:
+        from . import tools_extra
+        for t in tools_extra.TOOLS:
+            if t["name"] == name:
+                cmd = t["cmd"]
+                for a in t.get("args") or []:
+                    key, default = a[0], (a[1] if len(a) > 1 else "")
+                    val = str(args.get(key) or default)
+                    cmd = cmd.replace("{%s}" % key, __import__("shlex").quote(val))
+                import subprocess
+                p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=40)
+                out = (p.stdout or "") + (p.stderr or "")
+                return "명령: %s\n종료 코드: %d\n출력:\n%s" % (cmd, p.returncode, out[-4000:] or "(출력 없음)")
+    except Exception as exc:
+        return "실행 실패(%s): %s: %s" % (name, type(exc).__name__, exc)
+    return "알 수 없는 도구입니다: %s" % name
+
+
+async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: int = MAX_STEPS) -> dict:
+    """모델이 tool_calls 를 돌려주면 실제 실행 후 되돌려 다시 묻는다(최대 max_steps)."""
+    cfg = cfg or load()
+    base, model, key = cfg.get("base_url", ""), cfg.get("model", ""), cfg.get("api_key", "")
+    if not base:
+        return {"ok": False, "error": "base_url 이 비어 있습니다"}
+    if not model:
+        return {"ok": False, "error": "모델명이 비어 있습니다"}
+    url = _url(base, "/chat/completions")
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    tools = tool_schema()
+    convo = list(messages)
+    steps = []
+    for _ in range(max(1, min(max_steps, MAX_STEPS))):
+        body = {"model": model, "messages": convo,
+                "temperature": float(cfg.get("temperature", 0.7)),
+                "max_tokens": int(cfg.get("max_tokens", 1024))}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as s:
+                async with s.post(url, headers=headers, json=body) as r:
+                    text = await r.text()
+                    if r.status >= 400:
+                        return {"ok": False, "status": r.status, "url": url, "error": _err(text, r.status)}
+                    j = json.loads(text)
+        except Exception as exc:
+            return {"ok": False, "url": url, "error": "%s: %s" % (type(exc).__name__, exc)}
+        choice = (j.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        calls = msg.get("tool_calls") or []
+        content = msg.get("content") or ""
+        if not calls:
+            return {"ok": True, "reply": content, "steps": steps, "model": j.get("model", model)}
+        convo.append({"role": "assistant", "content": msg.get("content"),
+                      "tool_calls": calls})
+        for call in calls:
+            fn = call.get("function") or {}
+            name = fn.get("name") or ""
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except Exception:
+                args = {}
+            out = _run_tool(name, args if isinstance(args, dict) else {})
+            steps.append({"tool": name, "input": args, "output": out[:1200]})
+            convo.append({"role": "tool", "tool_call_id": call.get("id") or name,
+                          "name": name, "content": out[:4000]})
+    return {"ok": True, "reply": _summarize(steps), "steps": steps, "model": model}
+
+
+TOOL_KO = {
+    "sys_pwd": "현재 경로 확인", "sys_ls": "파일 목록 확인", "sys_cat": "파일 내용 확인",
+    "run_command": "명령 실행", "list_workers": "직원 목록 확인", "list_tasks": "업무 목록 확인",
+    "dispatch_orders": "업무 배정", "create_task": "업무 생성", "complete_task": "업무 완료 처리",
+    "git_status": "깃 상태 확인",
+}
+
+
+def _between(s: str, a: str, b: str) -> str:
+    i = s.find(a)
+    if i < 0:
+        return ""
+    i += len(a)
+    j = s.find(b, i)
+    return s[i:j].strip() if j >= 0 else ""
+
+
+def _assignee(dres: str) -> str:
+    who = _between(dres, "—", "(")
+    k = who.find("없어 ")
+    if k >= 0:
+        who = who[k + 3:].strip()
+    return who
+
+
+def _summarize(steps: list) -> str:
+    """도구 이름·출력 원문은 절대 노출하지 않고 사람 말로 정리한다."""
+    if not steps:
+        return "요청은 확인했지만 아직 실행한 작업이 없습니다. 어떤 일부터 할지 한 줄로 알려주시면 바로 시작합니다."
+    dispatch = None
+    names: list[str] = []
+    for s in steps:
+        out = s.get("output") or ""
+        if dispatch is None and "배정 완료" in out:
+            dispatch = out
+        ko = TOOL_KO.get(s.get("tool") or "")
+        if ko and ko not in names:
+            names.append(ko)
+    if dispatch:
+        who = _assignee(dispatch) or "담당 직원"
+        num = _between(dispatch, "#", ")")
+        msg = "요청하신 작업을 %s에게 업무%s로 배정했습니다. 지시서에 목표·산출물·완료 기준을 담아 전달했고 지금 실행 중입니다." % (
+            who, (" #" + num) if num else "")
+        if "직접 진행" in dispatch:
+            msg += " 다른 직원이 없어 직접 진행합니다."
+        return msg + " 끝나면 결과물이 project 폴더에 저장되고, 하단 📁 결과물에서 바로 확인할 수 있습니다."
+    did = ", ".join(names[:3]) if names else "도구"
+    return "%s 등 %d단계를 실제로 실행해 상황을 확인했습니다. 확인한 내용을 바탕으로 다음 작업을 이어가겠습니다. 더 구체적으로 시킬 일이 있으면 한 줄로 알려주세요." % (did, len(steps))
+
+
+def _err(text: str, status: int) -> str:
+    try:
+        j = json.loads(text)
+        e = j.get("error")
+        m = e.get("message") if isinstance(e, dict) else (e or j.get("message"))
+    except Exception:
+        m = None
+    return "HTTP %d · %s" % (status, m or text[:400])
