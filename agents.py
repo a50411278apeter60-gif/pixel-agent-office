@@ -100,7 +100,11 @@ class Agent:
 
     @property
     def shirt(self):
-        return custom.SHIRT[self.look["shirt"] % len(custom.SHIRT)]
+        """원본처럼 팔레트(색조)·repeat(복제본)으로 옷 색을 구분한다."""
+        base = custom.SHIRT[self.look["shirt"] % len(custom.SHIRT)]
+        pal = custom.PALETTE_HUE[int(self.look.get("palette", 0)) % len(custom.PALETTE_HUE)]
+        rep = int(self.look.get("repeat", 0)) * 5
+        return custom.shift_color(base, pal, rep)
 
     @property
     def acc(self) -> int:

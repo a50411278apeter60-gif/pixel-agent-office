@@ -70,6 +70,54 @@ DEFAULT_LOOKS = [
 ]
 
 
+# 원본 pixel-agents Look{palette, repeat} 이식
+PALETTE_HUE = [0, 28, -32, 62, -74, 120, 180]
+
+
+def repeat_for(palette: int, worn) -> int:
+    taken = {(w.get("palette", 0), w.get("repeat", 0)) for w in worn}
+    r = 0
+    while (palette, r) in taken:
+        r += 1
+    return r
+
+
+def shift_color(rgb, dh: float, dl: float = 0.0):
+    """RGB 튜플의 색조(hue)·밝기를 이동한다 (원본 ColorValue 방식)."""
+    try:
+        r, g, b = [max(0.0, min(1.0, v / 255.0)) for v in rgb[:3]]
+        mx, mn = max(r, g, b), min(r, g, b)
+        l = (mx + mn) / 2
+        s = 0.0 if mx == mn else (d / (2 - mx - mn) if l > 0.5 else d / (mx + mn)) if (d := mx - mn) else 0.0
+        h = 0.0
+        if mx != mn:
+            d = mx - mn
+            if mx == r:
+                h = ((g - b) / d + (6 if g < b else 0)) / 6
+            elif mx == g:
+                h = ((b - r) / d + 2) / 6
+            else:
+                h = ((r - g) / d + 4) / 6
+        h = ((h + dh / 360.0) % 1.0 + 1.0) % 1.0
+        l = max(0.06, min(0.94, l + dl / 100.0))
+        q = l * (1 + s) if l < 0.5 else l + s - l * s
+        p_ = 2 * l - q
+
+        def f(t):
+            t = (t % 1.0 + 1.0) % 1.0
+            if t < 1 / 6:
+                return p_ + (q - p_) * 6 * t
+            if t < 0.5:
+                return q
+            if t < 2 / 3:
+                return p_ + (q - p_) * (2 / 3 - t) * 6
+            return p_
+
+        return tuple(int(round(255 * v)) for v in (f(h + 1 / 3), f(h), f(h - 1 / 3)))
+    except Exception:
+        return tuple(rgb[:3])
+
+
 def clamp_look(d: dict, idx: int) -> dict:
     base = dict(DEFAULT_LOOKS[idx % len(DEFAULT_LOOKS)])
     base.update({k: v for k, v in (d or {}).items() if k in base})
@@ -81,6 +129,8 @@ def clamp_look(d: dict, idx: int) -> dict:
     base["acc"] = int(base["acc"]) % len(ACC)
     base["hair_style"] = int(base.get("hair_style", 0)) % len(HAIR_STYLE)
     base["outfit"] = int(base.get("outfit", 0)) % len(OUTFIT)
+    base["palette"] = int(base.get("palette", idx % len(PALETTE_HUE))) % len(PALETTE_HUE)
+    base["repeat"] = max(0, int(base.get("repeat", 0)))
     return base
 
 

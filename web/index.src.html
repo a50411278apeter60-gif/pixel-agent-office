@@ -335,6 +335,8 @@
           <option value="mono">모노 (회색조)</option>
         </select>
         <div class="note" id="aThemeNote" style="margin-top:4px"></div>
+      <div class="row" style="margin-top:8px"><label>캐릭터 꾸미기 (원본 palette·repeat 방식)</label>
+        <div id="lookBox" style="font-size:11px"></div></div>
       </div>
       <div class="row"><label>오피스 레이아웃 — 바닥·벽 칠하기 (원본 pixel-agents 방식)</label>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -755,7 +757,13 @@ class Agent{
   /* 실제 상태: 응답 생성/도구 실행/배정된 업무/대화 를 우선으로 판단 */
   realState(){
     if(this.thinking) return {k:'think', label:'응답 생성 중'};
-    if(this.act && this.act.busy) return {k:'tool', label:'도구 실행 중'};
+    if(this.act && this.act.busy){
+      const tl=String(this.act.tool||'');
+      if(/file_read|file_list|find_grep|git_log|git_diff|env_info/.test(tl)) return {k:'tool', label:'읽는 중 · '+tl};
+      if(/file_write|file_append|write_note|write_minutes/.test(tl)) return {k:'tool', label:'작성 중 · '+tl};
+      if(/run_command|run_tests|run_build|npm_install|node_run|git_|deploy|pip_install|run_python/.test(tl)) return {k:'tool', label:'실행 중 · '+tl};
+      return {k:'tool', label:'대기 중 · '+tl};
+    }
     const tasks=(typeof WORLD!=='undefined'&&WORLD&&WORLD.tasks)||[];
     const open=tasks.filter(t=>t.owner===this.name && !t.done);
     if(open.length) return {k:'task', label:`작업 중 ${open.length}건`, task:open[0].title};
@@ -819,12 +827,42 @@ class Agent{
 function _h2r(h){h=h.replace('#','');return [parseInt(h.substr(0,2),16),parseInt(h.substr(2,2),16),parseInt(h.substr(4,2),16)];}
 function _r2h(a){return '#'+a.map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,'0')).join('');}
 function sh(h,f){return _r2h(_h2r(h).map(v=>v*f));}
+
+/* ---------- 원본 pixel-agents Look{palette, repeat} 이식 ---------- */
+const PALETTE_HUE=[0, 28, -32, 62, -74, 120, 180];
+function repeatFor(palette, worn){
+  const taken=new Set();
+  for(const w of worn){ if(!w) continue; if((w.palette||0)===(palette||0)) taken.add(w.repeat||0); }
+  let r=0; while(taken.has(r)) r++;
+  return r;
+}
+function shiftColor(hex, dh, dl){
+  try{
+    const c=_h2r(hex); let mx=Math.max.apply(null,c), mn=Math.min.apply(null,c), l=(mx+mn)/2, s=0, h=0;
+    const d=mx-mn; if(d){ s = l>0.5 ? d/(2-mx-mn) : d/(mx+mn); }
+    if(d){ if(mx===c[0]) h=((c[1]-c[2])/d+(c[1]<c[2]?6:0)); else if(mx===c[1]) h=((c[2]-c[0])/d+2); else h=((c[0]-c[1])/d+4); h/=6; }
+    h=((h+dh/360)%1+1)%1; l=Math.max(.06,Math.min(.94,l+dl/100));
+    const q = l<.5 ? l*(1+s) : l+s-l*s, pp=2*l-q;
+    const f=t=>{ t=(t%1+1)%1; if(t<1/6) return pp+(q-pp)*6*t; if(t<.5) return q; if(t<2/3) return pp+(q-pp)*(2/3-t)*6; return pp; };
+    return _r2h([f(h+1/3), f(h), f(h-1/3)]);
+  }catch(e){ return hex; }
+}
+function assignLooks(){
+  const worn=[];
+  (typeof agents!=='undefined'?agents:[]).forEach((a,i)=>{
+    if(a.look.palette==null) a.look.palette=i%PALETTE_HUE.length;
+    if(a.look.repeat==null) a.look.repeat=repeatFor(a.look.palette, worn);
+    worn.push({palette:a.look.palette, repeat:a.look.repeat});
+  });
+}
 const OUTLINE='#181824', SHOE='#2c2e3e', SHOE_HI='#5c6076', BELT='#342e2c', TIE='#c4545c',
       MASK='#e8ecf4', GLASS='#ecf0fa', GLASS_TINT='#96d6e4', DARKLENS='#202230';
 
 function drawAgentSprite(g,a,x,y){
   x=Math.round(x); y=Math.round(y);
-  const skin=a.skin, hair=a.hair, shirt=a.shirt, hs=a.hs, outfit=a.outfit, acc=a.acc;
+  const skin=a.skin, hair=a.hair, hs=a.hs, outfit=a.outfit, acc=a.acc;
+  /* 원본처럼 팔레트(색조)·repeat(복제본)으로 옷 색 구분 */
+  const shirt=shiftColor(a.shirt, PALETTE_HUE[(a.look.palette||0)%PALETTE_HUE.length], (a.look.repeat||0)*5);
   const skinD=sh(skin,.84), skinL=sh(skin,1.06), hairD=sh(hair,.74), hairL=sh(hair,1.3),
         shirtD=sh(shirt,.8), shirtL=sh(shirt,1.2);
   const walking=a.path.length>0;
@@ -2608,6 +2646,7 @@ function openAI(){
   try{ const ts=$('aTheme'); if(ts) ts.value=storeGet('theme')||'midnight'; }catch(e){}
   $('aiStatus').innerHTML=`<span class="sub">채팅 사용 설정: ${c.provider||'embedded'}${c.key?' · 키 저장됨':' · 키 없음'}</span>`;
   renderAiLog();
+  try{ renderLookEditor(); }catch(e){}
   $('mAI').classList.add('show');
 }
 $('btnAI').onclick=openAI;
@@ -2817,6 +2856,41 @@ setTimeout(()=>agents[0].say('어서 오세요! 저를 탭하면 대화할 수 �
 if(location.hash==='#custom') setTimeout(()=>openCustom(0),300);
 else if(location.hash==='#ai') setTimeout(openAI,300);
 else if(location.hash==='#tools') setTimeout(()=>{ if(typeof openTools==='function') openTools(); },350);
+
+/* ---------- 캐릭터 꾸미기 (원본 pixel-agents palette·repeat 이식) ---------- */
+function renderLookEditor(){
+  const box=document.getElementById('lookBox'); if(!box || typeof agents==='undefined' || !agents.length) return;
+  const idx=Math.max(0,Math.min(agents.length-1, Number(box.dataset.idx)||0));
+  const a=agents[idx]; a.look=a.look||{};
+  const opt=(n,cur)=>Array.from({length:n},(_,i)=>`<option value="${i}"${i===(cur||0)?' selected':''}>${i+1}</option>`).join('');
+  box.innerHTML=`<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+    <select id="lkAgent" style="max-width:104px">${agents.map((x,i)=>`<option value="${i}"${i===idx?' selected':''}>${x.name}</option>`).join('')}</select>
+    <label>피부<select id="lkSkin">${opt(SKIN.length,a.look.skin)}</select></label>
+    <label>머리<select id="lkHair">${opt(HAIR.length,a.look.hair)}</select></label>
+    <label>옷<select id="lkShirt">${opt(SHIRT.length,a.look.shirt)}</select></label>
+    <label>액세서리<select id="lkAcc">${opt(ACC.length,a.look.acc)}</select></label>
+    <label>헤어<select id="lkHs">${opt(HAIR_STYLE.length,a.look.hair_style)}</select></label>
+    <label>의상<select id="lkOutfit">${opt(OUTFIT.length,a.look.outfit)}</select></label>
+    <label>팔레트<select id="lkPal">${opt(PALETTE_HUE.length,a.look.palette)}</select></label>
+    <label>복제<select id="lkRep">${opt(4,a.look.repeat)}</select></label>
+    <button id="lkRand" style="padding:3px 8px;font-size:10.5px;border-radius:6px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474">🎲 무작위</button>
+  </div>`;
+  const save=()=>{ try{ if(typeof saveAgents==='function') saveAgents(); }catch(e){} };
+  const bind=(id,key)=>{ const el=document.getElementById(id); if(!el) return; el.onchange=()=>{ a.look[key]=Number(el.value); save(); }; };
+  bind('lkSkin','skin'); bind('lkHair','hair'); bind('lkShirt','shirt'); bind('lkAcc','acc');
+  bind('lkHs','hair_style'); bind('lkOutfit','outfit'); bind('lkPal','palette'); bind('lkRep','repeat');
+  const sel=document.getElementById('lkAgent'); if(sel) sel.onchange=()=>{ box.dataset.idx=sel.value; renderLookEditor(); };
+  const rb=document.getElementById('lkRand'); if(rb) rb.onclick=()=>{
+    const pick=n=>Math.floor(Math.random()*n);
+    a.look.skin=pick(SKIN.length); a.look.hair=pick(HAIR.length); a.look.shirt=pick(SHIRT.length);
+    a.look.acc=pick(ACC.length); a.look.hair_style=pick(HAIR_STYLE.length); a.look.outfit=pick(OUTFIT.length);
+    a.look.palette=pick(PALETTE_HUE.length);
+    a.look.repeat=repeatFor(a.look.palette, agents.filter(x=>x!==a).map(x=>({palette:x.look.palette, repeat:x.look.repeat})));
+    save(); renderLookEditor();
+  };
+}
+try{ assignLooks(); }catch(e){}
+window.addEventListener('load',()=>{ try{ assignLooks(); renderLookEditor(); }catch(e){} });
 </script>
 <script id="tools-meta">/*__TOOLS_META__*/</script>
 <script id="tools-code">/*__TOOLS_CODE__*/</script>
