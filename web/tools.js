@@ -275,72 +275,96 @@ const RUN = {
     return { ok: true, msg: `회의록 저장: “${rec.text}”` };
   },
 
-  /* ---- 개발 ---- */
-  run_build(a) {
-    WORLD.buildNo += 1;
-    const ok = Math.random() > 0.22, tests = rint(38, 64), fail = ok ? 0 : rint(1, 3);
-    const b = { no: WORLD.buildNo, ok, tests, fail, at: nowHM(), by: a.name };
-    WORLD.builds.push(b); if (WORLD.builds.length > 40) WORLD.builds.splice(0, 20);
-    if (ok) { a.say(`빌드 #${b.no} 성공! 테스트 ${tests}개 통과 ✅`); return { ok: true, msg: `빌드 #${b.no} 성공 — 테스트 ${tests}개 전부 통과했어요.` }; }
-    a.say(`빌드 #${b.no} 실패... 테스트 ${fail}개 깨짐 😵`);
-    return { ok: false, msg: `빌드 #${b.no} 실패 — 테스트 ${fail}개가 실패했어요.` };
+  /* ---- 개발: 모두 실제 명령 실행 (시뮬레이션 없음) ---- */
+  async run_build(a, x) {
+    const custom = String(x.cmd || '').trim();
+    const cmd = custom || 'if [ -f package.json ]; then npm run build; elif [ -f pyproject.toml ] || [ -f setup.py ]; then python3 -m build; elif [ -f Makefile ]; then make; else echo "NO_BUILD_SYSTEM"; exit 2; fi';
+    try {
+      const st = await paoExec(cmd, x.cwd || '', 300);
+      const out = String((st && st.stdout) || '').trim();
+      const err = String((st && st.stderr) || '').trim();
+      const ok = st && st.exitCode === 0;
+      const tail = (ok ? out : (err || out)).split('\n').slice(-4).join(' | ').slice(0, 300);
+      a.say(ok ? '빌드 성공 ✅' : '빌드 실패 ❌', 6);
+      WORLD.log.push({ tool: 'run_build', ok, at: nowHM(), agent: a.name, args: { cmd }, msg: tail || ('exit ' + (st && st.exitCode)) });
+      return { ok, msg: (ok ? '빌드 성공' : '빌드 실패(exit ' + (st && st.exitCode) + ')') + ' · ' + (tail || '출력 없음') };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
-  run_tests(a) {
-    const total = rint(60, 120), fail = pick([0, 0, 0, 1, 2]);
-    if (fail) { a.say(`테스트 ${total}개 중 ${fail}개 실패 😖`); return { ok: false, msg: `테스트 ${total}개 중 ${fail}개 실패했어요.` }; }
-    a.say(`테스트 ${total}개 전부 통과 ✅`);
-    return { ok: true, msg: `테스트 ${total}개 모두 통과했어요.` };
+  async run_tests(a, x) {
+    const custom = String(x.cmd || '').trim();
+    const cmd = custom || 'if [ -f pytest.ini ] || [ -d tests ] || [ -f pyproject.toml ]; then python3 -m pytest -q; elif [ -f package.json ]; then npm test --silent; else echo "NO_TEST_SETUP"; exit 2; fi';
+    try {
+      const st = await paoExec(cmd, x.cwd || '', 300);
+      const out = String((st && st.stdout) || '').trim();
+      const err = String((st && st.stderr) || '').trim();
+      const ok = st && st.exitCode === 0;
+      const tail = (ok ? out : (err || out)).split('\n').slice(-4).join(' | ').slice(0, 300);
+      a.say(ok ? '테스트 통과 ✅' : '테스트 실패 ❌', 6);
+      WORLD.log.push({ tool: 'run_tests', ok, at: nowHM(), agent: a.name, args: { cmd }, msg: tail || ('exit ' + (st && st.exitCode)) });
+      return { ok, msg: (ok ? '테스트 통과' : '테스트 실패(exit ' + (st && st.exitCode) + ')') + ' · ' + (tail || '출력 없음') };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
-  check_ci(a) {
-    if (!WORLD.builds.length) return { ok: true, msg: '아직 빌드 기록이 없어요.' };
-    const b = WORLD.builds[WORLD.builds.length - 1], st = b.ok ? '초록불' : '빨간불';
-    a.say(`CI ${st} · 빌드 #${b.no}`, 6);
-    return { ok: true, msg: `CI ${st} — 빌드 #${b.no} (${b.at}, ${b.by}).` };
+  async check_ci(a, x) {
+    const cmd = String(x.cmd || '').trim() || 'gh run list --limit 5 2>&1 || echo "NO_GH"';
+    try {
+      const st = await paoExec(cmd, '', 60);
+      const out = String((st && st.stdout) || (st && st.stderr) || '').trim();
+      const ok = st && st.exitCode === 0 && !/NO_GH/.test(out);
+      return { ok, msg: ok ? ('CI: ' + out.split('\n').slice(0, 3).join(' | ').slice(0, 240)) : 'CI 정보를 가져오지 못했어요(gh CLI 필요): ' + out.slice(0, 120) };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
-  deploy(a, x) {
-    const env = ['dev', 'stage', 'prod'].includes(x.env) ? x.env : 'prod';
-    if (WORLD.builds.length && !WORLD.builds[WORLD.builds.length - 1].ok) {
-      a.say('빌드가 빨간불이라 배포는 못 해요 🚫');
-      return { ok: false, msg: `마지막 빌드(#${WORLD.builds[WORLD.builds.length - 1].no})가 실패라 배포를 막았어요.` };
-    }
-    const parts = WORLD.server.version.split('.');
-    WORLD.server.version = `${parts[0]}.${parts[1]}.${Number(parts[2]) + 1}`;
-    WORLD.server.up = true;
-    a.say(`${env} 배포 완료 · v${WORLD.server.version} 🚀`);
-    return { ok: true, msg: `${env} 환경에 v${WORLD.server.version} 배포 완료했어요.` };
+  async deploy(a, x) {
+    const cmd = String(x.cmd || '').trim();
+    if (!cmd) return { ok: false, msg: '실제 배포는 명령이 필요해요. 예: cmd="docker compose up -d" 또는 "npm run deploy". 가짜 배포는 하지 않습니다.' };
+    try {
+      const st = await paoExec(cmd, x.cwd || '', 600);
+      const ok = st && st.exitCode === 0;
+      const tail = String((st && (st.stdout || st.stderr)) || '').split('\n').slice(-4).join(' | ').slice(0, 260);
+      return { ok, msg: (ok ? '배포 명령 성공' : '배포 명령 실패(exit ' + (st && st.exitCode) + ')') + ' · ' + (tail || '출력 없음') };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
-  open_pr(a, x) {
-    const title = (x.title || '').trim() || `${a.name}의 변경사항`;
-    const pr = { id: WORLD.prNo++, title: title.slice(0, 40), by: a.name, status: '리뷰 대기' };
-    WORLD.prs.push(pr); a.say(`PR #${pr.id} 올렸어요 📮`);
-    return { ok: true, msg: `PR #${pr.id} '${pr.title}' 생성했어요.` };
+  async open_pr(a, x) {
+    const title = String(x.title || '').trim() || '작업 내용';
+    try {
+      const st = await paoExec('git rev-parse --is-inside-work-tree 2>/dev/null && gh pr create --fill --title ' + JSON.stringify(title) + ' 2>&1 || echo NO_GH', '', 120);
+      const out = String((st && st.stdout) || (st && st.stderr) || '').trim();
+      if (/NO_GH/.test(out) || !out) return { ok: false, msg: 'PR을 만들려면 git 저장소와 gh CLI 로그인이 필요해요.' };
+      return { ok: true, msg: 'PR: ' + out.split('\n').slice(0, 3).join(' | ').slice(0, 240) };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
-  review_pr(a, x) {
-    if (!WORLD.prs.length) return { ok: false, msg: '리뷰할 PR이 없어요.' };
-    let p = WORLD.prs[WORLD.prs.length - 1];
-    for (const z of WORLD.prs) if (String(x.pr || '') === String(z.id)) p = z;
-    p.status = '승인됨'; p.reviewer = a.name;
-    a.say(`PR #${p.id} 승인 ✅ (LGTM)`);
-    return { ok: true, msg: `PR #${p.id} '${p.title}' 승인했어요.` };
+  async review_pr(a, x) {
+    const pr = String(x.pr || '').trim();
+    if (!pr) return { ok: false, msg: 'PR 번호가 필요해요.' };
+    try {
+      const st = await paoExec('gh pr view ' + JSON.stringify(pr) + ' --json title,state,mergeable 2>&1', '', 60);
+      const out = String((st && st.stdout) || '').trim();
+      return { ok: !!(st && st.exitCode === 0), msg: out ? out.slice(0, 240) : 'PR 정보를 가져오지 못했어요(gh CLI 필요)' };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
-  merge_pr(a, x) {
-    if (!WORLD.prs.length) return { ok: false, msg: '머지할 PR이 없어요.' };
-    let p = WORLD.prs[WORLD.prs.length - 1];
-    for (const z of WORLD.prs) if (String(x.pr || '') === String(z.id)) p = z;
-    if (p.status !== '승인됨') return { ok: false, msg: `PR #${p.id} 가 아직 승인되지 않았어요. 리뷰부터 필요해요.` };
-    p.status = '머지'; a.say(`PR #${p.id} 머지 완료 🎉`);
-    return { ok: true, msg: `PR #${p.id} '${p.title}' 머지했어요.` };
+  async merge_pr(a, x) {
+    const pr = String(x.pr || '').trim();
+    if (!pr) return { ok: false, msg: 'PR 번호가 필요해요.' };
+    try {
+      const st = await paoExec('gh pr merge ' + JSON.stringify(pr) + ' --squash 2>&1', '', 120);
+      const out = String((st && st.stdout) || (st && st.stderr) || '').trim();
+      return { ok: !!(st && st.exitCode === 0), msg: out.slice(0, 240) || '결과 없음' };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
-  restart_server(a) {
-    WORLD.server.up = true; WORLD.server.restarts += 1; WORLD.server.load = 8;
-    a.say('서버 재시작 완료 🔄');
-    return { ok: true, msg: `서버를 재시작했어요. (누적 ${WORLD.server.restarts}회)` };
+  async restart_server(a, x) {
+    const cmd = String(x.cmd || '').trim();
+    if (!cmd) return { ok: false, msg: '재시작할 서비스 명령이 필요해요. 예: cmd="pm2 restart all" 또는 "sudo systemctl restart nginx"' };
+    try {
+      const st = await paoExec(cmd, '', 120);
+      return { ok: !!(st && st.exitCode === 0), msg: 'exit ' + (st && st.exitCode) + ' · ' + String((st && (st.stdout || st.stderr)) || '').slice(0, 200) };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
-  check_server(a) {
-    if (!WORLD.server.up) { a.say('서버가 내려가 있어요! 😱', 7); return { ok: false, msg: '서버가 다운 상태예요.' }; }
-    const m = `서버 정상 · 부하 ${WORLD.server.load}% · v${WORLD.server.version}`;
-    a.say(m, 6);
-    return { ok: true, msg: m };
+  async check_server(a, x) {
+    const url = String(x.url || '').trim() || 'http://127.0.0.1:8080';
+    try {
+      const st = await paoExec('curl -s -o /dev/null -w "%{http_code}" --max-time 8 ' + JSON.stringify(url), '', 20);
+      const code = String((st && st.stdout) || '').trim();
+      return { ok: code && code !== '000', msg: url + ' → HTTP ' + (code || '응답 없음') };
+    } catch (e) { return { ok: false, msg: String(e.message || e) }; }
   },
   create_ticket(a, x) {
     const title = (x.title || '').trim() || '새 이슈';
@@ -430,18 +454,37 @@ function paoHasTermux() {
   try { return PAO_OK && window.PAO.termuxAvailable(); } catch (e) { return false; }
 }
 
-async function paoTermux(cmd, timeoutSec = 60) {
-  if (!paoHasTermux()) throw new Error(PAO_NO_TERMUX);
-  const id = 'r' + Math.random().toString(36).slice(2, 8);
-  window.PAO.termuxRun(id, cmd, '', timeoutSec);
-  const deadline = Date.now() + timeoutSec * 1000;
-  while (Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, 250));
-    let st = null;
-    try { st = JSON.parse(window.PAO.termuxPoll(id) || '{}'); } catch (e) { st = null; }
-    if (st && st.done) return st;
+/* 실제 명령 실행: Termux → 앱 내부 셸(Java) → 로컬 서버(/api/exec) */
+async function paoExec(cmd, cwd, timeoutSec) {
+  const to = Math.min(300, Number(timeoutSec) || 60);
+  const c = String(cmd || '');
+  const P = window.PAO || null;
+  if (P && P.termuxRun && P.termuxAvailable && P.termuxAvailable()) {
+    const id = 'sh' + Date.now() + Math.floor(Math.random() * 999);
+    try { P.termuxRun(id, c, cwd || '', to); } catch (e) {}
+    const deadline = Date.now() + to * 1000;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 250));
+      let st = null;
+      try { st = JSON.parse(P.termuxPoll(id) || '{}'); } catch (e) {}
+      if (st && st.done) return st;
+    }
+    return { done: true, stdout: '', stderr: '시간 초과 (' + to + 's)', exitCode: 124 };
   }
-  return { done: true, stdout: '', stderr: '시간 초과 (' + timeoutSec + 's)', exitCode: 124 };
+  if (P && P.shell) {
+    try { return JSON.parse(P.shell(c, cwd || '', to) || '{}'); }
+    catch (e) { return { done: true, stdout: '', stderr: String(e.message || e), exitCode: 1 }; }
+  }
+  try {
+    const r = await fetchTO('/api/exec', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd: c, cwd: cwd || '', timeout: to }) }, to * 1000 + 5000);
+    if (r.ok) return await r.json();
+  } catch (e) {}
+  throw new Error('실행 환경이 없어요. 안드로이드는 Termux(allow-external-apps) 설치 또는 앱 셸 권한, 데스크톱은 로컬 서버가 필요합니다. 브라우저만으로는 명령 실행이 불가능합니다.');
+}
+window.__paoExec = paoExec;
+
+async function paoTermux(cmd, timeoutSec = 60) {
+  return paoExec(cmd, '', timeoutSec);
 }
 
 function paoWsPath(p) {
@@ -451,10 +494,15 @@ function paoWsPath(p) {
 }
 
 async function paoRunPython(code, timeoutSec = 60) {
-  if (!PAO_OK) throw new Error('앱에서만 실행할 수 있어요.');
-  const f = paoWsPath('runs/run_' + Date.now() + '.py');
-  if (!window.PAO.fileWrite(f, code)) throw new Error('코드 파일을 저장하지 못했어요.');
-  return paoTermux('python3 ' + JSON.stringify(f), timeoutSec);
+  const P = window.PAO || null;
+  /* 앱 저장소에 파일을 쓸 수 있으면 파일 실행, 아니면 heredoc 으로 바로 실행 */
+  if (P && P.fileWrite) {
+    try {
+      const f = paoWsPath('runs/run_' + Date.now() + '.py');
+      if (P.fileWrite(f, code)) return paoExec('python3 ' + JSON.stringify(f), '', timeoutSec);
+    } catch (e) {}
+  }
+  return paoExec('python3 - <<\'PYEOF\'\n' + code + '\nPYEOF', '', timeoutSec);
 }
 
 function paoTermuxMsg(name, st) {
@@ -1371,6 +1419,27 @@ function toolAccordions() {
       <div data-scroll style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${rows}</div></details>`;
   }).join('');
 }
+function openTaskPanel() {
+  let rows = [];
+  try {
+    (typeof agents !== 'undefined' ? agents : []).forEach(a => (a.tasks || []).forEach(t => {
+      if (!t || t.done) return;
+      const why = t.error ? escH(t.error).slice(0, 90)
+        : (t.retryAfter && t.retryAfter > Date.now() ? '대기: ' + new Date(t.retryAfter).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) + ' 이후 재시도'
+        : (PAR_ACTIVE[t.id] ? '실행 중' : '대기열'));
+      rows.push(`<div style="display:flex;gap:6px;align-items:flex-start;border-top:1px solid #263043;padding:3px 0">
+        <span style="color:#9fd0ff;font-weight:700;flex:none">${escH(a.name)}</span>
+        <span style="flex:1;color:#cfe4f5">#${t.id} ${escH(String(t.title || '').slice(0, 34))}<br><span style="color:#ffcf8a;font-size:9.5px">${why}</span></span>
+        <button data-retry="${t.id}" style="flex:none;font-size:9.5px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 6px">재시도</button>
+      </div>`);
+    }));
+  } catch (e) {}
+  const body = rows.length ? rows.join('') : '<div style="color:#7d8ba1;padding:4px 0">진행 중인 업무가 없어요</div>';
+  return `<details style="margin-top:6px;background:#141a26;border:1px solid #263043;border-radius:8px;padding:6px 8px">
+    <summary style="cursor:pointer;font-size:11px;color:#dbe9f7;font-weight:700">⏳ 진행 중 업무 ${rows.length}건 · 사유·재시도</summary>
+    <div style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${body}</div></details>`;
+}
+
 function appendToolAccordions() {
   const grid = document.getElementById('dashGrid');
   if (!grid) return;

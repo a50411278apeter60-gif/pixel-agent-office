@@ -45,6 +45,49 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean termuxOpen() { return termux != null && termux.openTermux(); }
 
+        /* ---------------- 앱 내부 셸 (Termux 없이 실제 명령 실행) ---------------- */
+        @JavascriptInterface
+        public String shell(String cmd, String cwd, int timeoutSec) {
+            try {
+                java.util.List<String> argv = new java.util.ArrayList<>();
+                argv.add("sh"); argv.add("-c"); argv.add(cmd);
+                ProcessBuilder pb = new ProcessBuilder(argv);
+                if (cwd != null && cwd.length() > 0) pb.directory(new java.io.File(cwd));
+                final Process proc = pb.start();
+                final StringBuilder out = new StringBuilder();
+                final StringBuilder err = new StringBuilder();
+                Thread t1 = new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getInputStream()));
+                            String line;
+                            while ((line = r.readLine()) != null) out.append(line).append('\n');
+                        } catch (Exception e) {}
+                    }
+                });
+                Thread t2 = new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getErrorStream()));
+                            String line;
+                            while ((line = r.readLine()) != null) err.append(line).append('\n');
+                        } catch (Exception e) {}
+                    }
+                });
+                t1.start(); t2.start();
+                boolean finished = proc.waitFor(Math.max(1, timeoutSec), java.util.concurrent.TimeUnit.SECONDS);
+                if (!finished) proc.destroyForcibly();
+                try { t1.join(800); } catch (Exception e) {}
+                try { t2.join(800); } catch (Exception e) {}
+                int code = 124;
+                if (finished) { try { code = proc.exitValue(); } catch (Exception e) {} }
+                return "{\"done\":true,\"exitCode\":" + code + ",\"stdout\":" + org.json.JSONObject.quote(out.toString())
+                        + ",\"stderr\":" + org.json.JSONObject.quote(err.toString()) + "}";
+            } catch (Exception e) {
+                return "{\"done\":true,\"exitCode\":1,\"stdout\":\"\",\"stderr\":" + org.json.JSONObject.quote(String.valueOf(e)) + "}";
+            }
+        }
+
         @JavascriptInterface
         public String termuxRun(String id, String cmd, String workdir, int timeoutSec) {
             return termux == null ? "NO_TERMUX" : termux.run(cmd, workdir, timeoutSec);
