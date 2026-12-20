@@ -5,6 +5,19 @@
    · 모델이 없어도 규칙 기반 계획으로 100% 동작, 모델이 있으면 JSON 으로 추가 호출
    ========================================================================= */
 
+function agentOpenTasks(a) {
+  try {
+    const name = a && a.name;
+    return ((typeof WORLD !== 'undefined' && WORLD.tasks) || []).filter(t => t && !t.done && t.owner === name);
+  } catch (e) { return []; }
+}
+function agentAllTasks(a) {
+  try {
+    const name = a && a.name;
+    return ((typeof WORLD !== 'undefined' && WORLD.tasks) || []).filter(t => t && t.owner === name);
+  } catch (e) { return []; }
+}
+
 function TPAR(t) { return (t && Array.isArray(t.p)) ? t.p : []; }
 
 const WORLD = {
@@ -824,7 +837,7 @@ function detailSpec(goal, role, name, title){
 }
 
 function isBossRole(a) { return /상사|팀장|리드|매니저|PM|기획|총괄/.test((a && a.role) || ''); }
-function openCount(tgt) { return ((tgt && tgt.tasks) || []).filter(t => t && !t.done).length; }
+function openCount(tgt) { return agentOpenTasks(tgt).length; }
 function totalOpen() { return (WORLD.tasks || []).filter(t => t && !t.done).length; }
 function normTitle(t) { return String(t || '').replace(/[^\w가-힣]/g, '').slice(0, 24); }
 function cleanTitle(raw, fallback) {
@@ -1427,29 +1440,34 @@ function toolAccordions() {
         <div style="color:#cfe4f5">출력: ${escH(String(l.msg || '').slice(0, 400))}</div></div>`;
     }).join('') || '<div style="color:#7d8ba1;padding:4px 0">아직 도구 사용 기록이 없어요</div>';
     return `<details data-acc="${escH(name)}" ${ACC_OPEN[name] ? 'open' : ''} style="margin-top:6px;background:#141a26;border:1px solid #263043;border-radius:8px;padding:6px 8px">
-      <summary style="cursor:pointer;font-size:11px;color:#dbe9f7;font-weight:700">${escH(name)} · 도구 ${mine.length}건</summary>
-      <div data-scroll style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${rows}</div></details>`;
+      <summary style="cursor:pointer;font-size:11px;color:#dbe9f7;font-weight:700">${escH(name)} · 도구 <span data-count>${mine.length}</span>건</summary>
+      <div data-scroll data-body style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${rows}</div></details>`;
   }).join('');
 }
-function openTaskPanel() {
+function taskPanelRows() {
   let rows = [];
   try {
-    (typeof agents !== 'undefined' ? agents : []).forEach(a => (a.tasks || []).forEach(t => {
-      if (!t || t.done) return;
-      const why = t.error ? escH(t.error).slice(0, 90)
-        : (t.retryAfter && t.retryAfter > Date.now() ? '대기: ' + new Date(t.retryAfter).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) + ' 이후 재시도'
-        : (PAR_ACTIVE[t.id] ? '실행 중' : '대기열'));
-      rows.push(`<div style="display:flex;gap:6px;align-items:flex-start;border-top:1px solid #263043;padding:3px 0">
-        <span style="color:#9fd0ff;font-weight:700;flex:none">${escH(a.name)}</span>
-        <span style="flex:1;color:#cfe4f5">#${t.id} ${escH(String(t.title || '').slice(0, 34))}<br><span style="color:#ffcf8a;font-size:9.5px">${why}</span></span>
-        <button data-retry="${t.id}" style="flex:none;font-size:9.5px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 6px">재시도</button>
-      </div>`);
-    }));
+    (typeof agents !== 'undefined' ? agents : []).forEach(a => {
+      agentOpenTasks(a).forEach(t => {
+        const why = t.error ? escH(t.error).slice(0, 90)
+          : (t.retryAfter && t.retryAfter > Date.now() ? '대기: ' + new Date(t.retryAfter).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) + ' 이후 재시도'
+          : (PAR_ACTIVE[t.id] ? '실행 중' : '대기열'));
+        rows.push(`<div style="display:flex;gap:6px;align-items:flex-start;border-top:1px solid #263043;padding:3px 0">
+          <span style="color:#9fd0ff;font-weight:700;flex:none">${escH(a.name)}</span>
+          <span style="flex:1;color:#cfe4f5">#${t.id} ${escH(String(t.title || '').slice(0, 34))}<br><span style="color:#ffcf8a;font-size:9.5px">${why}</span></span>
+          <button data-retry="${t.id}" style="flex:none;font-size:9.5px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 6px">재시도</button>
+        </div>`);
+      });
+    });
   } catch (e) {}
+  return rows;
+}
+function openTaskPanel() {
+  const rows = taskPanelRows();
   const body = rows.length ? rows.join('') : '<div style="color:#7d8ba1;padding:4px 0">진행 중인 업무가 없어요</div>';
-  return `<details style="margin-top:6px;background:#141a26;border:1px solid #263043;border-radius:8px;padding:6px 8px">
-    <summary style="cursor:pointer;font-size:11px;color:#dbe9f7;font-weight:700">⏳ 진행 중 업무 ${rows.length}건 · 사유·재시도</summary>
-    <div style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${body}</div></details>`;
+  return `<details data-acc="__tasks" ${ACC_OPEN['__tasks'] ? 'open' : ''} style="margin-top:6px;background:#141a26;border:1px solid #263043;border-radius:8px;padding:6px 8px">
+    <summary style="cursor:pointer;font-size:11px;color:#dbe9f7;font-weight:700">⏳ 진행 중 업무 <span data-count>${rows.length}</span>건 · 사유·재시도</summary>
+    <div data-body style="max-height:200px;overflow:auto;font-size:10px;line-height:1.5;margin-top:4px">${body}</div></details>`;
 }
 
 function appendToolAccordions() {
@@ -1468,7 +1486,7 @@ function appendToolAccordions() {
     const par = (typeof parCount === 'function') ? parCount() : 0;
     const pmax = (typeof parMax === 'function') ? parMax() : 0;
     let openTasks = 0;
-    try { openTasks = (typeof agents !== 'undefined') ? agents.reduce((n, a) => n + (a.tasks || []).filter(t => !t.done).length, 0) : 0; } catch (e) {}
+    try { openTasks = (WORLD.tasks || []).filter(t => t && !t.done).length; } catch (e) {}
     const n = RETRY.length;
     const last = (typeof WORK_LAST !== 'undefined' && WORK_LAST.start) ? new Date(WORK_LAST.start) : null;
     const hh = last ? String(last.getHours()).padStart(2, '0') + ':' + String(last.getMinutes()).padStart(2, '0') + ':' + String(last.getSeconds()).padStart(2, '0') : '-';
@@ -1525,13 +1543,11 @@ function appendToolAccordions() {
   }
   const list = document.getElementById('toolAccList');
   if (list) {
-    const sc = list.querySelector('div[data-scroll]');
-    const keepTop = sc ? sc.scrollTop : 0;
-    list.innerHTML = (typeof openTaskPanel === 'function' ? openTaskPanel() : '') + toolAccordions();
-    list.querySelectorAll('details[data-acc]').forEach(d => {
-      d.addEventListener('toggle', () => accSave(d.dataset.acc, d.open));
-    });
-    list.querySelectorAll('button[data-retry]').forEach(b => {
+    const wantKeys = ['__tasks'].concat((typeof agents !== 'undefined') ? agents.map(a => a.name) : []);
+    const have = Array.from(list.querySelectorAll('details[data-acc]')).map(d => d.getAttribute('data-acc'));
+    const sameShape = have.length === wantKeys.length && wantKeys.every(k => have.indexOf(k) >= 0);
+
+    const bindRetry = () => list.querySelectorAll('button[data-retry]').forEach(b => {
       b.onclick = () => {
         const id = b.getAttribute('data-retry');
         const t = (WORLD.tasks || []).find(x => String(x.id) === String(id));
@@ -1542,8 +1558,42 @@ function appendToolAccordions() {
         try { dashRender(); } catch (e) {}
       };
     });
-    const sc2 = list.querySelector('div[data-scroll]');
-    if (sc2) sc2.scrollTop = keepTop;
+
+    if (sameShape) {
+      /* 열린 상태를 건드리지 않고 내용만 갱신 */
+      const tRows = taskPanelRows();
+      const tBody = list.querySelector('details[data-acc="__tasks"] [data-body]');
+      const tCnt = list.querySelector('details[data-acc="__tasks"] [data-count]');
+      if (tBody) tBody.innerHTML = tRows.length ? tRows.join('') : '<div style="color:#7d8ba1;padding:4px 0">진행 중인 업무가 없어요</div>';
+      if (tCnt) tCnt.textContent = String(tRows.length);
+      (typeof agents !== 'undefined' ? agents : []).forEach(a => {
+        const d = list.querySelector(`details[data-acc="${a.name}"]`);
+        if (!d) return;
+        const mine = ((typeof WORLD !== 'undefined' && WORLD.log) || []).filter(l => l.agent === a.name).slice(-60).reverse();
+        const body = d.querySelector('[data-body]');
+        const cnt = d.querySelector('[data-count]');
+        if (cnt) cnt.textContent = String(mine.length);
+        if (body) body.innerHTML = mine.map(l => {
+          const ok = l.ok ? '✅' : '⚠️';
+          const args = l.args && Object.keys(l.args).length ? JSON.stringify(l.args) : '{}';
+          return `<div style="border-top:1px solid #263043;padding:4px 0">
+            <div style="color:#9fd0ff;font-weight:700">${ok} ${escH(l.tool)} <span style="color:#7d8ba1;font-weight:400">${escH(l.at || '')}</span></div>
+            <div style="color:#8fb3d9">입력: ${escH(args).slice(0, 400)}</div>
+            <div style="color:#cfe4f5">출력: ${escH(String(l.msg || '').slice(0, 400))}</div></div>`;
+        }).join('') || '<div style="color:#7d8ba1;padding:4px 0">아직 도구 사용 기록이 없어요</div>';
+      });
+      bindRetry();
+    } else {
+      const sc = list.querySelector('div[data-scroll]');
+      const keepTop = sc ? sc.scrollTop : 0;
+      list.innerHTML = openTaskPanel() + toolAccordions();
+      list.querySelectorAll('details[data-acc]').forEach(d => {
+        d.addEventListener('toggle', () => accSave(d.getAttribute('data-acc'), d.open));
+      });
+      bindRetry();
+      const sc2 = list.querySelector('div[data-scroll]');
+      if (sc2) sc2.scrollTop = keepTop;
+    }
   }
 }
 try {
@@ -1680,9 +1730,9 @@ async function resumeOpenTasks() {
   RESUMING = true;
   let done = 0;
   try {
-    const list = (typeof agents !== 'undefined') ? agents.filter(a => (a.tasks || []).some(t => !t.done)) : [];
+    const list = (typeof agents !== 'undefined') ? agents.filter(a => agentOpenTasks(a).length > 0) : [];
     for (const a of list) {
-      const t = (a.tasks || []).find(x => !x.done);
+      const t = agentOpenTasks(a)[0];
       if (!t) continue;
       try {
         a.history.push({ role: 'user', content: `(재연결 자동 재개) ${t.title}`, at: Date.now() });
@@ -1759,7 +1809,7 @@ function pickJob() {
   const now0 = Date.now();
   for (const a of agents) {
     if (a.thinking && now0 - (a.thinkingAt || (a.act && a.act.at) || 0) < 90000) continue;
-    const list = a.tasks || [];
+    const list = agentOpenTasks(a);
     for (const t of list) {
       if (!t || t.done) continue;
       if (PAR_ACTIVE[t.id]) continue;
