@@ -4292,7 +4292,8 @@ function appendToolAccordions() {
     } else {
       const sc = list.querySelector('div[data-scroll]');
       const keepTop = sc ? sc.scrollTop : 0;
-      list.innerHTML = openTaskPanel() + (typeof reportsPanel === 'function' ? reportsPanel() : '') + toolAccordions();
+      let _rp = ''; try { _rp = (typeof reportsPanel === 'function') ? reportsPanel() : ''; } catch (e) {}
+      list.innerHTML = openTaskPanel() + _rp + toolAccordions();
       list.querySelectorAll('details[data-acc]').forEach(d => {
         d.addEventListener('toggle', () => accSave(d.getAttribute('data-acc'), d.open));
       });
@@ -4780,6 +4781,7 @@ async function saveDeliverables(a, t, reply, calls) {
 
 /* 상사 보고: 완료된 작업을 상사 대화에 남긴다 */
 function bossReport(rec) {
+  if (!rec) return;
   try {
     const boss = (typeof agents !== 'undefined') ? (agents.find(x => /상사|팀장|PM/.test(x.role || '')) || null) : null;
     const fileList = (rec.files || []).filter(f => f.kind === 'code').map(f => f.name).join(', ');
@@ -4795,6 +4797,7 @@ function bossReport(rec) {
 
 /* 미리보기 모달 */
 function showReport(rec) {
+  if (!rec) return;
   try {
     const old = document.getElementById('paoPreview'); if (old) old.remove();
     const d = document.createElement('div');
@@ -4827,6 +4830,9 @@ function showReport(rec) {
 window.__showReport = showReport;
 
 function reportsPanel() {
+  try { return reportsPanelInner(); } catch (e) { return ''; }
+}
+function reportsPanelInner() {
   const list = (REPORTS || []).slice(-12).reverse();
   if (!list.length) return '';
   const rows = list.map(r => `<div style="display:flex;gap:6px;align-items:center;border-top:1px solid #263043;padding:3px 0">
