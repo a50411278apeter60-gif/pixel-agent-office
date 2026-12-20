@@ -1381,14 +1381,19 @@ function updateClock(){
 }
 setInterval(updateClock,10000); updateClock();
 
-try{ const tc=$('toolCount'); if(tc) tc.textContent=TOOL_META.length; }catch(e){}
-try{
-  const execEnv = (window.PAO && window.PAO.termuxAvailable && window.PAO.termuxAvailable()) ? 'Termux(셸·python·git)'
-    : (window.PAO && window.PAO.shell) ? '앱 내부 셸(sh)'
-    : (window.PAO ? '셸 없음(Termux 필요)' : '브라우저(명령 실행 불가)');
-  const bt=$('btnTools'); if(bt) bt.textContent='도구 '+TOOL_META.length;
-  const hd=document.querySelector('#mTools h2'); if(hd) hd.innerHTML='AI 도구 <span id="toolCount">'+TOOL_META.length+'</span>개 · 실행 환경: <b>'+execEnv+'</b>';
-}catch(e){}
+function syncToolHeader(){
+  try{
+    const n=(typeof TOOL_META!=='undefined')?TOOL_META.length:0;
+    const bt=$('btnTools'); if(bt) bt.textContent='도구 '+(n||'—');
+    const env=(typeof execEnvInfo==='function')?execEnvInfo().text
+      :((window.PAO&&window.PAO.termuxAvailable&&window.PAO.termuxAvailable())?'Termux(셸·python·git)':(window.PAO&&window.PAO.shell)?'앱 내부 셸(sh)':(window.PAO?'셸 없음(Termux 필요)':'브라우저(명령 실행 불가)'));
+    const hd=document.querySelector('#mTools h2');
+    if(hd) hd.innerHTML='AI 도구 <span id="toolCount">'+(n||'—')+'</span>개 · 실행 환경: <b>'+env+'</b>';
+  }catch(e){}
+}
+window.__syncToolHeader=syncToolHeader;
+window.addEventListener('load',function(){ setTimeout(syncToolHeader,300); setTimeout(syncToolHeader,1500); });
+try{ syncToolHeader(); }catch(e){}
 function buildRoster(){
   const box=$('whoList'); box.innerHTML='';
   agents.forEach((a,i)=>{

@@ -293,7 +293,7 @@ const RUN = {
     const custom = String(x.cmd || '').trim();
     const cmd = custom || 'if [ -f package.json ]; then npm run build; elif [ -f pyproject.toml ] || [ -f setup.py ]; then python3 -m build; elif [ -f Makefile ]; then make; else echo "NO_BUILD_SYSTEM"; exit 2; fi';
     try {
-      const st = await paoExec(cmd, x.cwd || '', 300);
+      const st = await paoExec(cmd, safeCwd(x.cwd), 300);
       const out = String((st && st.stdout) || '').trim();
       const err = String((st && st.stderr) || '').trim();
       const ok = st && st.exitCode === 0;
@@ -307,7 +307,7 @@ const RUN = {
     const custom = String(x.cmd || '').trim();
     const cmd = custom || 'if [ -f pytest.ini ] || [ -d tests ] || [ -f pyproject.toml ]; then python3 -m pytest -q; elif [ -f package.json ]; then npm test --silent; else echo "NO_TEST_SETUP"; exit 2; fi';
     try {
-      const st = await paoExec(cmd, x.cwd || '', 300);
+      const st = await paoExec(cmd, safeCwd(x.cwd), 300);
       const out = String((st && st.stdout) || '').trim();
       const err = String((st && st.stderr) || '').trim();
       const ok = st && st.exitCode === 0;
@@ -330,7 +330,7 @@ const RUN = {
     const cmd = String(x.cmd || '').trim();
     if (!cmd) return { ok: false, msg: '실제 배포는 명령이 필요해요. 예: cmd="docker compose up -d" 또는 "npm run deploy". 가짜 배포는 하지 않습니다.' };
     try {
-      const st = await paoExec(cmd, x.cwd || '', 600);
+      const st = await paoExec(cmd, safeCwd(x.cwd), 600);
       const ok = st && st.exitCode === 0;
       const tail = String((st && (st.stdout || st.stderr)) || '').split('\n').slice(-4).join(' | ').slice(0, 260);
       return { ok, msg: (ok ? '배포 명령 성공' : '배포 명령 실패(exit ' + (st && st.exitCode) + ')') + ' · ' + (tail || '출력 없음') };
@@ -479,14 +479,24 @@ function execEnvInfo() {
 }
 window.__execEnvInfo = execEnvInfo;
 
+function safeCwd(v) {
+  const t = String(v == null ? '' : v).trim();
+  if (!t) return '';
+  if (/^(값|예|선택|예:|없음|none|null|-|—)$/i.test(t)) return '';
+  if (!/^(\/|[A-Za-z]:[\\/])/.test(t)) return '';
+  return t;
+}
+window.__safeCwd = safeCwd;
+
 /* 실제 명령 실행: Termux → 앱 내부 셸(Java) → 로컬 서버(/api/exec) */
 async function paoExec(cmd, cwd, timeoutSec) {
   const to = Math.min(300, Number(timeoutSec) || 60);
   const c = String(cmd || '');
+  const cw = safeCwd(cwd);
   const P = window.PAO || null;
   if (P && P.termuxRun && P.termuxAvailable && P.termuxAvailable()) {
     const id = 'sh' + Date.now() + Math.floor(Math.random() * 999);
-    try { P.termuxRun(id, c, cwd || '', to); } catch (e) {}
+    try { P.termuxRun(id, c, cw, to); } catch (e) {}
     const deadline = Date.now() + to * 1000;
     while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 250));
@@ -497,11 +507,11 @@ async function paoExec(cmd, cwd, timeoutSec) {
     return { done: true, stdout: '', stderr: '시간 초과 (' + to + 's)', exitCode: 124 };
   }
   if (P && P.shell) {
-    try { return JSON.parse(P.shell(c, cwd || '', to) || '{}'); }
+    try { return JSON.parse(P.shell(c, cw, to) || '{}'); }
     catch (e) { return { done: true, stdout: '', stderr: String(e.message || e), exitCode: 1 }; }
   }
   try {
-    const r = await fetchTO('/api/exec', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd: c, cwd: cwd || '', timeout: to }) }, to * 1000 + 5000);
+    const r = await fetchTO('/api/exec', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd: c, cwd: cw, timeout: to }) }, to * 1000 + 5000);
     if (r.ok) return await r.json();
   } catch (e) {}
   throw new Error('실행 환경이 없어요. 도구 패널의 [터미널 준비] 버튼으로 Termux 설치 화면을 열 수 있어요. 설치 후 Termux에서 한 번: echo "allow-external-apps=true" >> ~/.termux/termux.properties');

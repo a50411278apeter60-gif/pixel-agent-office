@@ -106,14 +106,25 @@ public class MainActivity extends Activity {
                 env.put("PATH", "/system/bin:/system/xbin:/vendor/bin:" + (env.containsKey("PATH") ? env.get("PATH") : ""));
                 env.put("HOME", getFilesDir() != null ? getFilesDir().getAbsolutePath() : "/data/data/com.pixeloffice.agent/files");
                 env.put("TMPDIR", getCacheDir() != null ? getCacheDir().getAbsolutePath() : "/data/local/tmp");
-                if (cwd != null && cwd.length() > 0) pb.directory(new java.io.File(cwd));
-                final Process proc = pb.start();
+                if (cwd != null && cwd.trim().length() > 0) {
+                    java.io.File d = new java.io.File(cwd.trim());
+                    if (d.isDirectory()) pb.directory(d);   /* 없는 경로/placeholder("값")는 무시 */
+                }
+                Process proc;
+                try {
+                    proc = pb.start();
+                } catch (java.io.IOException ioe) {
+                    ProcessBuilder pb2 = new ProcessBuilder(argv);
+                    pb2.directory(null);
+                    proc = pb2.start();
+                }
+                final Process procF = proc;
                 final StringBuilder out = new StringBuilder();
                 final StringBuilder err = new StringBuilder();
                 Thread t1 = new Thread(new Runnable() {
                     public void run() {
                         try {
-                            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getInputStream()));
+                            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(procF.getInputStream()));
                             String line;
                             while ((line = r.readLine()) != null) out.append(line).append('\n');
                         } catch (Exception e) {}
@@ -122,19 +133,19 @@ public class MainActivity extends Activity {
                 Thread t2 = new Thread(new Runnable() {
                     public void run() {
                         try {
-                            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getErrorStream()));
+                            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(procF.getErrorStream()));
                             String line;
                             while ((line = r.readLine()) != null) err.append(line).append('\n');
                         } catch (Exception e) {}
                     }
                 });
                 t1.start(); t2.start();
-                boolean finished = proc.waitFor(Math.max(1, timeoutSec), java.util.concurrent.TimeUnit.SECONDS);
-                if (!finished) proc.destroyForcibly();
+                boolean finished = procF.waitFor(Math.max(1, timeoutSec), java.util.concurrent.TimeUnit.SECONDS);
+                if (!finished) procF.destroyForcibly();
                 try { t1.join(800); } catch (Exception e) {}
                 try { t2.join(800); } catch (Exception e) {}
                 int code = 124;
-                if (finished) { try { code = proc.exitValue(); } catch (Exception e) {} }
+                if (finished) { try { code = procF.exitValue(); } catch (Exception e) {} }
                 return "{\"done\":true,\"exitCode\":" + code + ",\"stdout\":" + org.json.JSONObject.quote(out.toString())
                         + ",\"stderr\":" + org.json.JSONObject.quote(err.toString()) + "}";
             } catch (Exception e) {
