@@ -454,6 +454,18 @@ function paoHasTermux() {
   try { return PAO_OK && window.PAO.termuxAvailable(); } catch (e) { return false; }
 }
 
+function execEnvInfo() {
+  try {
+    const P = window.PAO || null;
+    if (!P) return { kind: 'browser', text: '브라우저(명령 실행 불가)' };
+    if (P.shInfo) { try { const j = JSON.parse(P.shInfo() || '{}'); if (j.termux) return { kind: 'termux', text: 'Termux(셸·python·git)' }; if (j.sh) return { kind: 'appsh', text: '앱 내부 셸 ' + (j.paths && j.paths[0] ? j.paths[0] : 'sh') }; return { kind: 'none', text: '셸 없음' }; } catch (e) {} }
+    if (P.termuxAvailable && P.termuxAvailable()) return { kind: 'termux', text: 'Termux(셸·python·git)' };
+    if (P.shell) return { kind: 'appsh', text: '앱 내부 셸(sh)' };
+    return { kind: 'none', text: '셸 없음' };
+  } catch (e) { return { kind: 'none', text: '셸 없음' }; }
+}
+window.__execEnvInfo = execEnvInfo;
+
 /* 실제 명령 실행: Termux → 앱 내부 셸(Java) → 로컬 서버(/api/exec) */
 async function paoExec(cmd, cwd, timeoutSec) {
   const to = Math.min(300, Number(timeoutSec) || 60);
@@ -479,7 +491,7 @@ async function paoExec(cmd, cwd, timeoutSec) {
     const r = await fetchTO('/api/exec', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd: c, cwd: cwd || '', timeout: to }) }, to * 1000 + 5000);
     if (r.ok) return await r.json();
   } catch (e) {}
-  throw new Error('실행 환경이 없어요. 안드로이드는 Termux(allow-external-apps) 설치 또는 앱 셸 권한, 데스크톱은 로컬 서버가 필요합니다. 브라우저만으로는 명령 실행이 불가능합니다.');
+  throw new Error('실행 환경이 없어요. 도구 패널의 [터미널 준비] 버튼으로 Termux 설치 화면을 열 수 있어요. 설치 후 Termux에서 한 번: echo "allow-external-apps=true" >> ~/.termux/termux.properties');
 }
 window.__paoExec = paoExec;
 
@@ -1488,13 +1500,47 @@ function appendToolAccordions() {
       } catch (e) { if (typeof toast === 'function') toast('실행 실패: ' + e.message); }
     };
   }
+  const envRow = document.getElementById('termPrep');
+  if (!envRow) {
+    const d = document.createElement('div');
+    d.id = 'termPrep';
+    d.style.cssText = 'font-size:10px;color:#8fb3d9;margin:0 0 4px';
+    if (box) box.insertBefore(d, box.children[2] || null);
+  }
+  const tp = document.getElementById('termPrep');
+  if (tp) {
+    const env = (typeof execEnvInfo === 'function') ? execEnvInfo() : { kind: 'none', text: '셸 없음' };
+    const need = env.kind === 'none' || env.kind === 'browser';
+    tp.innerHTML = `터미널: <b>${escH(env.text)}</b>` + (need
+      ? ` · <button id="termPrepBtn" style="font-size:9.5px;background:#2b3b55;color:#dbe9f7;border:1px solid #3d5474;border-radius:6px;padding:2px 6px">터미널 준비</button>`
+      : ' · <span style="color:#5ee08a">명령 실행 가능</span>');
+    const b = document.getElementById('termPrepBtn');
+    if (b) b.onclick = () => {
+      try {
+        const P = window.PAO || null;
+        if (P && P.openTermuxInstall) { P.openTermuxInstall(); if (typeof toast === 'function') toast('Termux 설치 화면을 열었어요. 설치 후 한 번만 설정하면 됩니다.'); return; }
+        if (typeof toast === 'function') toast('브라우저에서는 명령 실행이 불가능합니다. 앱(APK)에서 사용하세요.');
+      } catch (e) {}
+    };
+  }
   const list = document.getElementById('toolAccList');
   if (list) {
     const sc = list.querySelector('div[data-scroll]');
     const keepTop = sc ? sc.scrollTop : 0;
-    list.innerHTML = toolAccordions();
+    list.innerHTML = (typeof openTaskPanel === 'function' ? openTaskPanel() : '') + toolAccordions();
     list.querySelectorAll('details[data-acc]').forEach(d => {
       d.addEventListener('toggle', () => accSave(d.dataset.acc, d.open));
+    });
+    list.querySelectorAll('button[data-retry]').forEach(b => {
+      b.onclick = () => {
+        const id = b.getAttribute('data-retry');
+        const t = (WORLD.tasks || []).find(x => String(x.id) === String(id));
+        if (t) { t.error = ''; t.retryAfter = 0; t.failCount = 0; t.done = false; t.running = false; }
+        try { delete PAR_ACTIVE[id]; } catch (e) {}
+        try { saveOfficeState(); } catch (e) {}
+        try { workTick(); } catch (e) {}
+        try { dashRender(); } catch (e) {}
+      };
     });
     const sc2 = list.querySelector('div[data-scroll]');
     if (sc2) sc2.scrollTop = keepTop;

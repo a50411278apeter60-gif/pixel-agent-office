@@ -45,13 +45,67 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean termuxOpen() { return termux != null && termux.openTermux(); }
 
+        /* ---------------- 셸 환경 정보 / Termux 설치 도우미 ---------------- */
+        @JavascriptInterface
+        public String shInfo() {
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\"termux\":").append(termux != null && termux.available());
+            sb.append(",\"sh\":").append(hasSh());
+            sb.append(",\"paths\":[");
+            String[] cand = new String[]{"/system/bin/sh", "/system/xbin/sh", "/vendor/bin/sh"};
+            boolean first = true;
+            for (String c : cand) {
+                java.io.File f = new java.io.File(c);
+                if (!f.exists()) continue;
+                if (!first) sb.append(",");
+                first = false;
+                sb.append(org.json.JSONObject.quote(c));
+            }
+            sb.append("]}");
+            return sb.toString();
+        }
+
+        @JavascriptInterface
+        public boolean hasSh() {
+            String[] cand = new String[]{"/system/bin/sh", "/system/xbin/sh", "/vendor/bin/sh"};
+            for (String c : cand) { if (new java.io.File(c).exists()) return true; }
+            return false;
+        }
+
+        /* Termux 설치 페이지 열기 (자동 설치는 안드로이드 정책상 불가 → 설치 화면으로 바로 이동) */
+        @JavascriptInterface
+        public boolean openTermuxInstall() {
+            try {
+                android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://f-droid.org/packages/com.termux/"));
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return true;
+            } catch (Exception e) {
+                try {
+                    android.content.Intent i2 = new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("market://details?id=com.termux"));
+                    i2.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i2);
+                    return true;
+                } catch (Exception e2) { return false; }
+            }
+        }
+
         /* ---------------- 앱 내부 셸 (Termux 없이 실제 명령 실행) ---------------- */
         @JavascriptInterface
         public String shell(String cmd, String cwd, int timeoutSec) {
             try {
+                String shPath = "sh";
+                String[] cand = new String[]{"/system/bin/sh", "/system/xbin/sh", "/vendor/bin/sh"};
+                for (String c : cand) { if (new java.io.File(c).exists()) { shPath = c; break; } }
                 java.util.List<String> argv = new java.util.ArrayList<>();
-                argv.add("sh"); argv.add("-c"); argv.add(cmd);
+                argv.add(shPath); argv.add("-c"); argv.add(cmd);
                 ProcessBuilder pb = new ProcessBuilder(argv);
+                java.util.Map<String, String> env = pb.environment();
+                env.put("PATH", "/system/bin:/system/xbin:/vendor/bin:" + (env.containsKey("PATH") ? env.get("PATH") : ""));
+                env.put("HOME", getFilesDir() != null ? getFilesDir().getAbsolutePath() : "/data/data/com.pixeloffice.agent/files");
+                env.put("TMPDIR", getCacheDir() != null ? getCacheDir().getAbsolutePath() : "/data/local/tmp");
                 if (cwd != null && cwd.length() > 0) pb.directory(new java.io.File(cwd));
                 final Process proc = pb.start();
                 final StringBuilder out = new StringBuilder();
