@@ -261,5 +261,39 @@ def remove_asset(name: str) -> bool:
     return True
 
 
+def _ui_entry(item: Dict[str, Any]) -> Dict[str, Any]:
+    """원본 UI(ExternalAsset 타입)가 요구하는 필드를 모두 채운다.
+
+    원본은 목록에서 asset.path.split(...) 을 호출하므로 path 가 없으면
+    설정 화면이 통째로 죽는다(TypeError). counts/loaded/problems 도 필수.
+    """
+    name = str(item.get("name") or item.get("id") or "")
+    folder = ASSET_ROOT / name
+    counts = item.get("counts") or {"furniture": 0, "characters": 0, "pets": 0}
+    loaded = item.get("loaded") or {"furniture": [], "characters": [], "pets": []}
+    if (not item.get("counts")) and folder.is_dir():
+        try:
+            info = describe(folder, kind="pack")
+            counts = info.get("counts") or counts
+            loaded = info.get("loaded") or loaded
+        except Exception:
+            pass
+    kind = item.get("kind") or "pack"
+    return {
+        "id": name,
+        "name": name,
+        "kind": kind if kind in ("pack", "furniture", "image") else "pack",
+        "origin": item.get("origin") or "imported",
+        "path": item.get("path") or str(folder),
+        "counts": {"furniture": int(counts.get("furniture") or 0),
+                   "characters": int(counts.get("characters") or 0),
+                   "pets": int(counts.get("pets") or 0)},
+        "loaded": {"furniture": list(loaded.get("furniture") or []),
+                   "characters": list(loaded.get("characters") or []),
+                   "pets": list(loaded.get("pets") or [])},
+        "problems": list(item.get("problems") or []),
+    }
+
+
 def loaded_message() -> Dict[str, Any]:
-    return {"type": "externalAssetsLoaded", "assets": list_assets()}
+    return {"type": "externalAssetsLoaded", "assets": [_ui_entry(a) for a in list_assets()]}

@@ -275,6 +275,24 @@ public class ExternalAssets {
         } catch (Exception e) { /* 무시 */ }
     }
 
+    /** 원본 UI(ExternalAsset 타입)가 요구하는 필드를 모두 채운 항목 하나. */
+    static String uiEntry(Store st, String raw) {
+        String id = "";
+        try {
+            java.util.Map<String, Object> m = MiniJson.parseObject(raw);
+            if (m != null && m.get("id") != null) id = String.valueOf(m.get("id"));
+        } catch (Exception e) { /* 무시 */ }
+        if (id.length() == 0) return null;
+        File folder = new File(dir(st), id);
+        int[] c = describe(folder);
+        String path = folder.getAbsolutePath();
+        return "{\"id\":" + Api.jstr(id) + ",\"name\":" + Api.jstr(id) + ",\"kind\":\"pack\","
+             + "\"origin\":\"imported\",\"path\":" + Api.jstr(path) + ","
+             + "\"counts\":{\"furniture\":" + c[0] + ",\"characters\":" + c[1] + ",\"pets\":" + c[2] + "},"
+             + "\"loaded\":{\"furniture\":[],\"characters\":[],\"pets\":[]},"
+             + "\"problems\":[]}";
+    }
+
     public static String loadedMessage(Store st) {
         StringBuilder b = new StringBuilder("{\"type\":\"externalAssetsLoaded\",\"assets\":[");
         try {
@@ -284,9 +302,11 @@ public class ExternalAssets {
                 String line; boolean first = true;
                 while ((line = r.readLine()) != null) {
                     if (line.trim().length() == 0) continue;
+                    String entry = uiEntry(st, line.trim());
+                    if (entry == null) continue;
                     if (!first) b.append(',');
                     first = false;
-                    b.append(line.trim());
+                    b.append(entry);
                 }
                 r.close();
             }

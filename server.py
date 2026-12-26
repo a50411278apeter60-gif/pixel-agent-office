@@ -866,6 +866,7 @@ def build_app() -> web.Application:
     app.router.add_route("*", "/api/prompts", api_prompts)
     app.router.add_route("*", "/api/tools", api_tools)
     app.router.add_post("/api/external-assets/import", api_external_import)
+    app.router.add_get("/api/external-assets", api_external_list)
     app.router.add_get("/api/token", api_token)
     app.router.add_post("/api/tool/run", api_tools)
     app.router.add_get("/api/perm", api_perm_stub)
@@ -919,6 +920,11 @@ async def on_startup(app):
             print("[jobs] 남은 작업 %d건 이어서 시작(되살림 %d)" % (jobs.pending(), rv), flush=True)
     except Exception as exc:
         print("[jobs] 재개 실패: %s" % exc, flush=True)
+
+
+async def api_external_list(request: web.Request) -> web.Response:
+    """가져온 외부 에셋 목록(원본 UI 가 기대하는 필드 포함)."""
+    return web.json_response(external_assets.loaded_message())
 
 
 def main() -> None:
