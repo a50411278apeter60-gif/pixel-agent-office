@@ -79,6 +79,7 @@
       <div class="tab" data-tab="svc">서비스 연동</div>
       <div class="tab" data-tab="prompt">프롬프트</div>
       <div class="tab" data-tab="tools">도구</div>
+      <div class="tab" data-tab="layout">레이아웃</div>
     </div>
     <div class="body" id="pa-body"></div>`;
   document.body.appendChild(panel);
@@ -329,12 +330,68 @@
     });
   }
 
+
+  // ── 레이아웃 선택·적용 ──
+  async function renderLayout() {
+    const body = panel.querySelector('.body');
+    body.innerHTML = '<div id="pa-lay" style="color:#9a9ab5">레이아웃 목록을 불러오는 중…</div>';
+    const o = body.querySelector('#pa-lay');
+    let data = { layouts: [], current: '' };
+    try {
+      data = await (await fetch('/api/layouts')).json();
+    } catch (e) {
+      o.innerHTML = '<div style="color:#ff8080">목록을 불러오지 못했습니다: ' + e + '</div>';
+      return;
+    }
+    const rows = (data.layouts || []).map(function (L) {
+      const meta = L.builtin
+        ? '기본 배치'
+        : ((L.cols || '?') + '×' + (L.rows || '?') + ' · 가구 ' + (L.furniture == null ? '?' : L.furniture)
+           + (L.areas && L.areas.length ? ' · ' + L.areas.join(' / ') : ''));
+      return '<div class="row" style="justify-content:space-between;border-bottom:1px solid #2c2c44;padding-bottom:6px">' +
+        '<div><div style="color:#eae7ff">' + L.name + '</div>' +
+        '<div style="color:#8b8ba3;font-size:11px">' + meta + '</div></div>' +
+        '<button data-apply="' + L.name + '" style="padding:5px 10px">적용</button></div>';
+    }).join('');
+    o.innerHTML =
+      '<div style="margin-bottom:8px;color:#9a9ab5">지금 적용됨: <b id="pa-lay-cur" style="color:#ffe9a8">' +
+      (data.current || '기본 사무실') + '</b></div>' + (rows || '<div>저장된 레이아웃이 없습니다.</div>') +
+      '<div style="margin-top:10px;color:#8b8ba3;font-size:11px">테마 팩의 layout.json 을 외부 에셋으로 가져오면 여기에 쌓입니다.</div>';
+
+    o.querySelectorAll('[data-apply]').forEach(function (b) {
+      b.onclick = async function () {
+        const name = b.getAttribute('data-apply');
+        b.disabled = true; b.textContent = '적용 중…';
+        try {
+          const r = await fetch('/api/layouts/apply', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: name })
+          });
+          const j = await r.json();
+          if (j.ok) {
+            const cur = o.querySelector('#pa-lay-cur');
+            if (cur) cur.textContent = j.applied;
+            b.textContent = '적용됨';
+            setTimeout(function () { b.disabled = false; b.textContent = '적용'; }, 1500);
+          } else {
+            b.textContent = '실패'; b.disabled = false;
+            alert('적용 실패: ' + (j.error || '알 수 없는 오류'));
+          }
+        } catch (e) {
+          b.textContent = '실패'; b.disabled = false;
+          alert('적용 실패: ' + e);
+        }
+      };
+    });
+  }
+
   let tab = 'staff';
   function render() {
     if (tab === 'staff') renderStaff();
     else if (tab === 'ai') renderAI();
     else if (tab === 'prompt') renderPrompt();
     else if (tab === 'tools') renderTools();
+    else if (tab === 'layout') renderLayout();
     else renderSvc();
   }
 

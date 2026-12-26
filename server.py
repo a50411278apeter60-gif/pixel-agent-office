@@ -445,6 +445,66 @@ async def api_token(_: web.Request) -> web.Response:
     return web.json_response({"token": server_token()})
 
 
+
+async def api_layouts(request: web.Request) -> web.Response:
+    """저장된 레이아웃 목록: 기본 + 가져온 것들(data/layouts/*.json)."""
+    out = [{"name": "기본 사무실", "file": "", "builtin": True}]
+    d = DATA / "layouts"
+    if d.is_dir():
+        for f in sorted(d.glob("*.json")):
+            info = {"name": f.stem, "file": f.name, "builtin": False}
+            try:
+                j = json.loads(f.read_text("utf-8"))
+                lay = j.get("layout") if isinstance(j.get("layout"), dict) else j
+                info["cols"] = lay.get("cols")
+                info["rows"] = lay.get("rows")
+                info["furniture"] = len(lay.get("furniture") or [])
+                info["areas"] = [a.get("label") for a in (lay.get("areas") or []) if isinstance(a, dict)]
+            except Exception as exc:
+                info["error"] = str(exc)
+            out.append(info)
+    # 지금 적용된 레이아웃의 이름을 알려준다
+    cur = ""
+    try:
+        cur = str(getattr(OFFICE, "layout_name", "") or "")
+    except Exception:
+        pass
+    return web.json_response({"ok": True, "layouts": out, "current": cur})
+
+
+async def api_layout_apply(request: web.Request) -> web.Response:
+    """선택한 레이아웃을 실제로 오피스에 적용한다."""
+    body = await request.json() if request.can_read_body else {}
+    name = str(body.get("name") or body.get("file") or "").strip()
+    d = DATA / "layouts"
+    if not name or name in ("기본 사무실", "default"):
+        lay = json.loads((WEB / "assets" / "default-layout-1.json").read_text("utf-8"))
+        label = "기본 사무실"
+    else:
+        f = d / (name if name.endswith(".json") else name + ".json")
+        if not f.is_file():
+            return web.json_response({"ok": False, "error": "레이아웃을 찾을 수 없습니다: " + name}, status=404)
+        j = json.loads(f.read_text("utf-8"))
+        lay = j.get("layout") if isinstance(j.get("layout"), dict) else j
+        label = f.stem
+    from core.layout import Layout as _Layout
+    OFFICE.layout = _Layout.from_dict(lay)
+    OFFICE.layout_raw = lay
+    try:
+        OFFICE.seats = assets.derive_seats(lay)
+    except Exception:
+        pass
+    try:
+        OFFICE.layout_name = label
+    except Exception:
+        pass
+    (DATA / "layout.json").write_text(json.dumps(lay, ensure_ascii=False), "utf-8")
+    await broadcast([{"type": "layoutLoaded", "layout": OFFICE.layout.to_dict(), "changed": "select"}])
+    print("[레이아웃] '%s' 적용 (바닥 %d칸, 가구 %d개)" % (label, len(lay.get("tiles") or []), len(lay.get("furniture") or [])))
+    return web.json_response({"ok": True, "applied": label, "tiles": len(lay.get("tiles") or []),
+                              "furniture": len(lay.get("furniture") or []),
+                              "areas": [a.get("label") for a in (lay.get("areas") or []) if isinstance(a, dict)]})
+
 async def api_external_import(request: web.Request) -> web.Response:
     """외부 에셋 가져오기(파일 탐색기·폴더 선택·드래그).
 
@@ -470,6 +530,10 @@ async def api_external_import(request: web.Request) -> web.Response:
                 except Exception:
                     pass
                 (DATA / "layout.json").write_text(json.dumps(lay, ensure_ascii=False), "utf-8")
+                try:
+                    OFFICE.layout_name = str(payload.get("layoutFile") or payload.get("name") or "가져온 레이아웃")
+                except Exception:
+                    pass
                 await broadcast([{"type": "layoutLoaded", "layout": OFFICE.layout.to_dict(), "changed": "import"}])
                 print("[레이아웃] %s 적용 (바닥 %d칸, 가구 %d개)" % (payload.get("layoutFile"),
                       len(getattr(OFFICE.layout, "tiles", []) or []), len(getattr(OFFICE.layout, "furniture", []) or [])))
@@ -901,6 +965,8 @@ def build_app() -> web.Application:
     app.router.add_route("*", "/api/tools", api_tools)
     app.router.add_post("/api/external-assets/import", api_external_import)
     app.router.add_get("/api/external-assets", api_external_list)
+    app.router.add_get("/api/layouts", api_layouts)
+    app.router.add_post("/api/layouts/apply", api_layout_apply)
     app.router.add_get("/api/token", api_token)
     app.router.add_post("/api/tool/run", api_tools)
     app.router.add_get("/api/perm", api_perm_stub)
