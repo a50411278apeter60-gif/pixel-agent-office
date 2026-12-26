@@ -11,7 +11,11 @@ import pathlib
 from typing import Any, Dict
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PATH = ROOT / "data" / "prompts.json"
+import os as _os
+
+_DATA = pathlib.Path(_os.environ.get("PAO_DATA") or (ROOT / "data")) if "pathlib" in dir() else (ROOT / "data")
+_DATA.mkdir(parents=True, exist_ok=True)
+PATH = _DATA / "prompts.json"
 
 # 원본에서 가져온 기본 규칙(요약본) — 개인 설정은 이 뒤에 붙는다.
 BASE_RULES = """[원본 Pixel Agents 프롬프트]

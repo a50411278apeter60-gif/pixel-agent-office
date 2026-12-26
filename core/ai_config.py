@@ -17,7 +17,11 @@ from typing import Any
 
 import aiohttp
 
-DATA = Path(__file__).resolve().parent.parent / "data"
+import os as _os
+
+# exe(frozen)·앱 모두 사용자 데이터 폴더(PAO_DATA)를 따른다
+DATA = Path(_os.environ.get("PAO_DATA") or (Path(__file__).resolve().parent.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
 PATH = DATA / "ai_settings.json"
 
 PRESETS: dict[str, dict[str, Any]] = {
@@ -126,6 +130,29 @@ async def test(cfg: dict | None = None) -> dict:
 MAX_STEPS = 5
 
 
+# 서버가 채워 넣는다: 원본 pixel-agents 의 오피스 MCP 도구(McpTools)
+MCP_REF = None
+
+
+def mcp_schema() -> list:
+    """원본 도구 25종을 모델이 실제로 고를 수 있게 function 스키마로 만든다."""
+    out = []
+    mcp = MCP_REF
+    if mcp is None:
+        return out
+    try:
+        for t in mcp.list_tools():
+            params = t.get("parameters") or {"type": "object", "properties": {}}
+            out.append({"type": "function", "function": {
+                "name": t["name"],
+                "description": "%s (오피스 도구)" % (t.get("description") or t["name"]),
+                "parameters": params,
+            }})
+    except Exception:
+        pass
+    return out
+
+
 def tool_schema() -> list:
     """모델에게 줄 OpenAI function 도구 목록(실제 실행되는 도구만)."""
     out = []
@@ -146,7 +173,19 @@ def tool_schema() -> list:
         out.extend(devtools.schema())
     except Exception:
         pass
+    out.extend(mcp_schema())
     return out
+
+
+async def run_tool_async(name: str, args: dict) -> str:
+    """원본 오피스 도구(MCP)를 실제로 실행한다. 그 외는 기존 동기 실행기로."""
+    mcp = MCP_REF
+    if mcp is not None and name in getattr(mcp, "tools", {}):
+        res = await mcp.call(name, args or {})
+        if res.get("ok"):
+            return json.dumps(res.get("result"), ensure_ascii=False)[:4000]
+        return "실행 실패: %s" % res.get("error")
+    return _run_tool(name, args)
 
 
 def _run_tool(name: str, args: dict) -> str:
@@ -175,7 +214,46 @@ def _run_tool(name: str, args: dict) -> str:
     return "알 수 없는 도구입니다: %s" % name
 
 
-async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: int = MAX_STEPS) -> dict:
+def tool_activity(name: str, args: dict) -> str:
+    """말풍선에 띄울 사람 말 진행 문구(원본의 activity 문구 자리)."""
+    a = args or {}
+    def pick(*keys):
+        for k in keys:
+            v = a.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        return ""
+    path = pick("path", "file", "filepath", "target")
+    short = path.replace("\\", "/").split("/")[-1] if path else ""
+    cmd = pick("cmd", "command")
+    n = name or "도구"
+    if n in ("sys_cat", "read_file") or n.endswith("_read"):
+        return "파일 읽는 중" + (": " + short if short else "")
+    if n in ("write_file", "append_file", "sys_write") or n.endswith("_write"):
+        return "파일 작성 중" + (": " + short if short else "")
+    if n in ("sys_ls", "list_dir", "find_grep", "list_catalog", "list_characters"):
+        return "목록 확인 중" + (": " + short if short else "")
+    if n in ("run_command", "sys_pwd", "sys_date", "term_run", "py_run", "py_file"):
+        return "명령 실행 중" + (": " + cmd[:40] if cmd else "")
+    if n.startswith("git_"):
+        return "깃 확인 중" + (": " + cmd[:32] if cmd else "")
+    if n.startswith("pip_") or n.startswith("py_install"):
+        return "패키지 설치 중" + (": " + pick("name", "pkg") if pick("name", "pkg") else "")
+    if n in ("http_get", "web_search", "fetch_url"):
+        return "인터넷 확인 중" + (": " + pick("url")[:40] if pick("url") else "")
+    if n == "dispatch_orders":
+        return "업무 배정 중"
+    if n == "complete_task":
+        return "완료 보고 중"
+    if n in ("list_tasks", "list_workers"):
+        return "업무 현황 확인 중"
+    if n in ("move_to_desk", "move_to_coffee", "use_furniture"):
+        return "자리 이동 중"
+    return TOOL_KO.get(n, n) + " 실행 중"
+
+
+async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: int = MAX_STEPS,
+                          on_event=None) -> dict:
     """모델이 tool_calls 를 돌려주면 실제 실행 후 되돌려 다시 묻는다(최대 max_steps)."""
     cfg = cfg or load()
     base, model, key = cfg.get("base_url", ""), cfg.get("model", ""), cfg.get("api_key", "")
@@ -221,7 +299,18 @@ async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: in
                 args = json.loads(fn.get("arguments") or "{}")
             except Exception:
                 args = {}
-            out = _run_tool(name, args if isinstance(args, dict) else {})
+            argv = args if isinstance(args, dict) else {}
+            if on_event:
+                try:
+                    await on_event("tool_start", {"tool": name, "args": argv})
+                except Exception:
+                    pass
+            out = await run_tool_async(name, argv)
+            if on_event:
+                try:
+                    await on_event("tool_done", {"tool": name, "ok": True})
+                except Exception:
+                    pass
             steps.append({"tool": name, "input": args, "output": out[:1200]})
             convo.append({"role": "tool", "tool_call_id": call.get("id") or name,
                           "name": name, "content": out[:4000]})

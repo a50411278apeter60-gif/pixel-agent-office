@@ -555,6 +555,9 @@ async def api_agent_chat(request: web.Request) -> web.Response:
                               "status": out.get("status"), "url": out.get("url")})
 
 
+ai_config.MCP_REF = MCP   # 원본 오피스 도구를 모델이 쓸 수 있게 연결
+
+
 async def run_chat(aid: int, text: str) -> dict:
     """직원 1명에게 메시지를 실제로 보내고 답을 기록한다(직접 호출·백그라운드 큐 공용)."""
     agents = list(OFFICE.agents.values())
@@ -565,7 +568,30 @@ async def run_chat(aid: int, text: str) -> dict:
     hist = chat_read(aid, 20)
     msgs = [{"role": "system", "content": prompts.build_system(ag.profile.name, ag.profile.role, aid)}]
     msgs += [{"role": m["role"], "content": m["text"]} for m in hist if m.get("role") in ("user", "assistant")]
-    res = await ai_config.chat_with_tools(msgs)
+    # 원본과 같은 실시간 말풍선: 도구 시작/끝, 상태, 대사(gist)를 즉시 방송한다
+    import uuid as _uuid
+
+    state = {"toolId": None}
+
+    async def bubble(kind: str, data: dict) -> None:
+        if kind == "tool_start":
+            state["toolId"] = _uuid.uuid4().hex[:12]
+            await broadcast([{
+                "type": "agentToolStart", "id": aid, "toolId": state["toolId"],
+                "toolName": str(data.get("tool") or ""),
+                "status": ai_config.tool_activity(str(data.get("tool") or ""), data.get("args") or {}),
+            }])
+        elif kind == "tool_done":
+            if state["toolId"]:
+                await broadcast([{"type": "agentToolDone", "id": aid, "toolId": state["toolId"]}])
+                state["toolId"] = None
+        elif kind == "turn_end":
+            await broadcast([{"type": "agentToolsClear", "id": aid}])
+
+    await broadcast([{"type": "agentStatus", "id": aid, "status": "active"}])
+    res = await ai_config.chat_with_tools(msgs, on_event=bubble)
+    await broadcast([{"type": "agentToolsClear", "id": aid},
+                     {"type": "agentStatus", "id": aid, "status": "waiting"}])
     if res.get("ok"):
         reply = clean_reply(str(res.get("reply") or "").strip()) or ai_config._summarize(res.get("steps") or [])
         saved = None
@@ -584,7 +610,8 @@ async def run_chat(aid: int, text: str) -> dict:
             RUNTIME.log_line(aid, "message", reply)
             for st in res.get("steps") or []:
                 RUNTIME.log_line(aid, "tool", "%s → %s" % (st.get("tool"), str(st.get("output"))[:200]))
-        await broadcast([{"type": "agentMessageShow", "id": aid, "text": reply[:120]}])
+        gist = reply.strip().split("\n")[0][:80]
+        await broadcast([{"type": "agentMessageShow", "fromId": aid, "toIds": [], "gist": gist}])
         return {"ok": True, "reply": reply, "model": res.get("model"),
                 "steps": res.get("steps") or [], "deliverables": saved}
     err = str(res.get("error") or "")
@@ -747,7 +774,11 @@ async def api_tool(request: web.Request) -> web.Response:
     timeout = float(body.get("timeout") or 60)
     agent_no = body.get("agentId")
     if agent_no:
-        await broadcast([{"type": "agentToolStart", "agentId": int(agent_no), "tool": cmd}])
+        _tid = "tool-" + str(int(time.time() * 1000))
+        await broadcast([{"type": "agentStatus", "id": int(agent_no), "status": "active"},
+                         {"type": "agentToolStart", "id": int(agent_no), "toolId": _tid,
+                          "toolName": "run_command",
+                          "status": ai_config.tool_activity("run_command", {"cmd": cmd})}])
     try:
         proc = await asyncio.create_subprocess_shell(
             cmd, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -760,7 +791,9 @@ async def api_tool(request: web.Request) -> web.Response:
     except Exception as e:
         res = {"ok": False, "code": 1, "stdout": "", "stderr": str(e)}
     if agent_no:
-        await broadcast([{"type": "agentToolDone", "agentId": int(agent_no), "tool": cmd, "ok": res["ok"]}])
+        await broadcast([{"type": "agentToolDone", "id": int(agent_no), "toolId": _tid},
+                         {"type": "agentToolsClear", "id": int(agent_no)},
+                         {"type": "agentStatus", "id": int(agent_no), "status": "waiting"}])
     return web.json_response(res)
 
 

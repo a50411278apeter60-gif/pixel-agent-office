@@ -12,7 +12,10 @@ import time
 import uuid
 from pathlib import Path
 
-DATA = Path(__file__).resolve().parent.parent / "data"
+import os as _os
+
+DATA = Path(_os.environ.get("PAO_DATA") or (Path(__file__).resolve().parent.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
 FILE = DATA / "chat_jobs.json"
 STALE_SEC = 600          # 10분 넘게 running 이면 멈춘 것으로 본다
 MAX_TRIES = 3

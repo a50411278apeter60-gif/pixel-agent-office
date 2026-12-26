@@ -14,7 +14,10 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-DATA = Path(__file__).resolve().parent.parent / "data"
+import os as _os
+
+DATA = Path(_os.environ.get("PAO_DATA") or (Path(__file__).resolve().parent.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
 TASKS_FILE = DATA / "tasks.json"
 TRANSCRIPTS = DATA / "transcripts"
 
