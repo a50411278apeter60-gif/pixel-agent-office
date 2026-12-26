@@ -11,6 +11,7 @@ datas = [
     ("web", "web"),
     ("data/layout.json", "data"),
     ("data/character_profiles.json", "data"),
+    ("data/layouts", "data/layouts"),
 ]
 
 a = Analysis(

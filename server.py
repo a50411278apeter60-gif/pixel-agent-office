@@ -68,6 +68,19 @@ def _seed_defaults() -> None:
                     break
             except Exception:
                 pass
+    # 테마 레이아웃(레이아웃 탭 목록)도 번들에서 한 번 복사한다
+    src_lays = src_dir / "layouts"
+    if src_lays.is_dir():
+        dst_lays = DATA / "layouts"
+        dst_lays.mkdir(parents=True, exist_ok=True)
+        for f in sorted(src_lays.glob("*.json")):
+            target = dst_lays / f.name
+            if target.exists():
+                continue
+            try:
+                target.write_bytes(f.read_bytes())
+            except Exception:
+                pass
 
 
 if FROZEN:
