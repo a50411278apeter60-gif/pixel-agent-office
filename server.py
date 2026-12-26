@@ -319,11 +319,12 @@ def _merge_external_furniture(catalog, sprites):
         except Exception:
             continue
         sprites[fid] = data
+        sprite_url = "/api/external-sprite/%s/%s.png" % (folder.parent.parent.name if folder.parent.parent.name else "pack", fid)
         entry = by_id.get(fid)
         if entry is None:
             entry = {
                 "id": fid, "name": str(m.get("name") or fid), "label": str(m.get("name") or fid),
-                "category": "misc", "file": png.name, "furniturePath": None,
+                "category": "misc", "file": png.name, "furniturePath": sprite_url,
                 "width": int(m.get("width") or 16), "height": int(m.get("height") or 16),
                 "footprintW": int(m.get("footprintW") or m.get("width") or 1),
                 "footprintH": int(m.get("footprintH") or m.get("height") or 1),
@@ -333,6 +334,7 @@ def _merge_external_furniture(catalog, sprites):
             catalog.append(entry); by_id[fid] = entry
         else:
             entry["file"] = png.name
+            entry["furniturePath"] = sprite_url   # 원본 그림 대신 테마 그림을 그리게 한다
             if m.get("name"):
                 entry["name"] = str(m.get("name"))
     return catalog, sprites
@@ -1028,6 +1030,25 @@ def build_app() -> web.Application:
     app.router.add_route("*", "/api/prompts", api_prompts)
     app.router.add_route("*", "/api/tools", api_tools)
     app.router.add_post("/api/external-assets/import", api_external_import)
+
+    async def api_external_sprite(request):
+        """외부 에셋 팩의 PNG 를 서빙한다(카탈로그 furniturePath 가 이 주소를 가리킨다)."""
+        pack = request.match_info["pack"]
+        name = request.match_info["name"]
+        stem = name[:-4] if name.lower().endswith(".png") else name
+        root = external_assets.ASSET_ROOT
+        cand = [root / pack / "assets" / stem / name, root / pack / "assets" / stem / (stem + ".png"),
+                root / pack / name, root / pack / (stem + ".png"), root / name, root / (stem + ".png")]
+        for c in cand:
+            if c.is_file() and c.suffix.lower() == ".png":
+                return web.Response(body=c.read_bytes(), content_type="image/png",
+                                    headers={"Cache-Control": "no-cache"})
+        for hit in root.rglob(name):
+            if hit.is_file() and hit.suffix.lower() == ".png":
+                return web.Response(body=hit.read_bytes(), content_type="image/png")
+        return web.Response(status=404, text="not found")
+
+    app.router.add_get("/api/external-sprite/{pack}/{name}", api_external_sprite)
     app.router.add_get("/api/external-assets", api_external_list)
     app.router.add_get("/api/layouts", api_layouts)
     app.router.add_post("/api/layouts/apply", api_layout_apply)
