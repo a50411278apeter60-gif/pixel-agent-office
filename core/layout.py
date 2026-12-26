@@ -115,6 +115,9 @@ class Layout:
     tiles: list[int] = field(default_factory=list)
     furniture: list[PlacedFurniture] = field(default_factory=list)
     areas: list[Area] = field(default_factory=list)
+    # 테마 색: 타일별 색(ColorValue)과 구역 타일 매핑. 원본 UI 는 이 값을 그대로 그린다.
+    tile_colors: list = field(default_factory=list)
+    area_tiles: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         n = self.cols * self.rows
@@ -164,6 +167,8 @@ class Layout:
             "cols": self.cols, "rows": self.rows, "tiles": list(self.tiles),
             "furniture": [f.to_dict() for f in self.furniture],
             "areas": [a.to_dict() for a in self.areas],
+            "tileColors": list(self.tile_colors) or [None] * len(self.tiles),
+            "areaTiles": list(self.area_tiles) or [None] * len(self.tiles),
         }
 
     @staticmethod
@@ -175,4 +180,10 @@ class Layout:
             furniture=[PlacedFurniture.from_dict(x) for x in (d.get("furniture") or []) if isinstance(x, dict)],
             areas=[Area(**x) for x in (d.get("areas") or []) if isinstance(x, dict) and "name" in x],
         )
+        lay.tile_colors = list(d.get("tileColors") or [])
+        lay.area_tiles = list(d.get("areaTiles") or [])
+        if lay.tile_colors and len(lay.tile_colors) != len(lay.tiles):
+            lay.tile_colors = (lay.tile_colors + [None] * len(lay.tiles))[:len(lay.tiles)]
+        if lay.area_tiles and len(lay.area_tiles) != len(lay.tiles):
+            lay.area_tiles = (lay.area_tiles + [None] * len(lay.tiles))[:len(lay.tiles)]
         return lay

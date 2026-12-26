@@ -8,13 +8,17 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 from typing import Any, Dict, List, Tuple
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-STORE = ROOT / "data" / "external_assets"
-REGISTRY = ROOT / "data" / "external_assets.json"
+# exe(frozen)에서는 번들 폴더가 읽기 전용이므로 PAO_DATA(사용자 폴더)를 따른다
+DATA = pathlib.Path(os.environ.get("PAO_DATA") or (ROOT / "data"))
+ASSET_ROOT = DATA / "external_assets"
+STORE = ASSET_ROOT
+REGISTRY = DATA / "external_assets.json"
 
 MAX_BYTES = 50 * 1024 * 1024
 MAX_FILES = 2000
@@ -82,7 +86,48 @@ def describe(folder: pathlib.Path, kind: str = "pack") -> Dict[str, Any]:
 
 
 def list_assets() -> List[Dict[str, Any]]:
-    return _registry()
+    """등록 목록 + 폴더를 직접 넣은 팩까지 함께 돌려준다.
+
+    PC(exe)에서는 탐색기로 data/external_assets/<팩>/ 를 그냥 복사해 넣는 게
+    가장 빠른 길인데, 예전에는 등록 파일에 있는 것만 보여서 복사한 팩이 안 보였다.
+    """
+    raw = _registry()
+    items = [i for i in raw
+             if not (i.get("origin") == "folder"
+                     and (str(i.get("name") or i.get("id")) in ("external_assets", "data", "chat", "layouts",
+                                                               "pictures", "projects", "transcripts")
+                          or not any((i.get("counts") or {}).get(k) for k in ("furniture", "characters", "pets"))))]
+    if len(items) != len(raw):
+        try:
+            _save_registry(items)   # 잘못 등록된 항목은 파일에서도 지운다
+        except Exception:
+            pass
+    known = {str(i.get("name") or i.get("id")) for i in items}
+    root = ASSET_ROOT
+    added = False
+    if root.is_dir():
+        for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+            if folder.name in known:
+                continue
+            try:
+                info = describe(folder, kind="pack")
+            except Exception:
+                continue
+            counts = info.get("counts") or {}
+            if not any(counts.get(k) for k in ("furniture", "characters", "pets")):
+                continue  # 팩이 아닌 폴더(대화·프로젝트 등)는 건너뛴다
+            items.append({
+                "name": folder.name, "id": folder.name, "origin": "folder",
+                "kind": info.get("kind"), "counts": info.get("counts"),
+                "problems": info.get("problems", []),
+            })
+            added = True
+    if added:
+        try:
+            _save_registry(items)
+        except Exception:
+            pass
+    return items
 
 
 def _pack_name(paths: List[str], blobs: Dict[str, bytes]) -> str:
