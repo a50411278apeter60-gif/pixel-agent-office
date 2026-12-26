@@ -126,7 +126,7 @@
             const cur = body.querySelector('#pa-lay-cur');
             if (cur) cur.textContent = j.applied;
             b.textContent = '적용됨';
-            setTimeout(() => { b.disabled = false; b.textContent = '적용'; }, 1200);
+            setTimeout(() => { location.reload(); }, 220);
           } else { b.textContent = '실패'; b.disabled = false; }
         } catch (e) { b.textContent = '실패'; b.disabled = false; }
       };

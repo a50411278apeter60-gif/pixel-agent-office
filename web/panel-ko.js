@@ -372,7 +372,7 @@
             const cur = o.querySelector('#pa-lay-cur');
             if (cur) cur.textContent = j.applied;
             b.textContent = '적용됨';
-            setTimeout(function () { b.disabled = false; b.textContent = '적용'; }, 1500);
+            setTimeout(function () { location.reload(); }, 220);
           } else {
             b.textContent = '실패'; b.disabled = false;
             alert('적용 실패: ' + (j.error || '알 수 없는 오류'));
