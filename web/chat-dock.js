@@ -69,6 +69,7 @@
       '<select id="pa-chat-who"></select>' +
       '<button id="pa-chat-new" title="이 직원과의 대화 기록 지우기">🗑 초기화</button>' +
       '<button id="pa-chat-files" title="업무 결과물(project 폴더) 보기">📁 결과물</button>' +
+      '<button id="pa-chat-layout" title="사무실 레이아웃 바꾸기(테마 포함)">🎨 레이아웃</button>' +
       '<button id="pa-chat-fold" style="margin-left:auto">접기</button>' +
     '</div>' +
     '<div class="pa-log" id="pa-chat-log"></div>' +
@@ -79,6 +80,65 @@
     '</div>' +
     '<div class="pa-hint" id="pa-chat-hint">AI 모델은 ⚙ AI·직원 → AI 모델 탭에서 연결합니다.</div>';
   document.body.appendChild(dock);
+  // ── 🎨 레이아웃: 목록에서 골라 바로 적용 ──────────────────
+  async function openLayoutPicker() {
+    const old = document.getElementById('pa-lay-modal');
+    if (old) old.remove();
+    const box = document.createElement('div');
+    box.id = 'pa-lay-modal';
+    box.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:100050;' +
+      'width:min(520px,92vw);max-height:76vh;overflow:auto;background:#1b1b26;border:2px solid #4a4a68;' +
+      'border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.55);color:#eceaf6;padding:14px 16px;' +
+      'font-family:"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;font-size:13px;';
+    box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
+      '<b style="font-size:14px">사무실 레이아웃</b>' +
+      '<button id="pa-lay-x" style="padding:2px 8px">✕</button></div>' +
+      '<div id="pa-lay-body" style="color:#9a9ab5">불러오는 중…</div>';
+    document.body.appendChild(box);
+    box.querySelector('#pa-lay-x').onclick = () => box.remove();
+    const body = box.querySelector('#pa-lay-body');
+    let data;
+    try {
+      data = await (await fetch('/api/layouts')).json();
+    } catch (e) {
+      body.innerHTML = '<span style="color:#ff8080">목록을 불러오지 못했습니다.</span>';
+      return;
+    }
+    const rows = (data.layouts || []).map((L) => {
+      const meta = L.builtin ? '기본 배치'
+        : ((L.cols || '?') + '×' + (L.rows || '?') + ' · 가구 ' + (L.furniture == null ? '?' : L.furniture));
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;' +
+        'padding:7px 0;border-bottom:1px solid #2c2c44">' +
+        '<div><div>' + L.name + '</div><div style="color:#8b8ba3;font-size:11px">' + meta + '</div></div>' +
+        '<button data-lay="' + L.name + '" style="padding:4px 10px">적용</button></div>';
+    }).join('');
+    body.innerHTML = '<div style="margin-bottom:8px">지금 적용됨: <b id="pa-lay-cur" style="color:#ffe9a8">' +
+      (data.current || '기본 사무실') + '</b></div>' + (rows || '<div>저장된 레이아웃이 없습니다.</div>');
+    body.querySelectorAll('[data-lay]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true; b.textContent = '적용 중…';
+        try {
+          const j = await (await fetch('/api/layouts/apply', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: b.getAttribute('data-lay') })
+          })).json();
+          if (j.ok) {
+            const cur = body.querySelector('#pa-lay-cur');
+            if (cur) cur.textContent = j.applied;
+            b.textContent = '적용됨';
+            setTimeout(() => { b.disabled = false; b.textContent = '적용'; }, 1200);
+          } else { b.textContent = '실패'; b.disabled = false; }
+        } catch (e) { b.textContent = '실패'; b.disabled = false; }
+      };
+    });
+  }
+
+  // 레이아웃 버튼 연결(같은 스코프)
+  {
+    const layBtn = document.getElementById('pa-chat-layout');
+    if (layBtn) layBtn.onclick = openLayoutPicker;
+  }
+
   // 📁 결과물 버튼: project 폴더의 업무 산출물을 보고 미리보기
   (function () {
     var b = document.getElementById('pa-chat-files');

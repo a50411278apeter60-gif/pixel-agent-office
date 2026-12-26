@@ -290,6 +290,53 @@ def snapshot_original(office):
 _ASSET_CACHE = None
 
 
+
+def _merge_external_furniture(catalog, sprites):
+    """가져온 외부 에셋 팩의 가구를 카탈로그·스프라이트에 병합한다.
+
+    같은 id(예: DESK_FRONT)면 번들 스프라이트를 덮어써서 테마 색 가구가 실제로 보이게 하고,
+    새 id(테마 소품)면 카탈로그에 추가한다.
+    """
+    from core import asset_decode as ad
+    root = getattr(external_assets, "ASSET_ROOT", None)
+    if root is None or not root.is_dir():
+        return catalog, sprites
+    by_id = {c.get("id"): c for c in catalog}
+    for manifest in sorted(root.rglob("manifest.json")):
+        folder = manifest.parent
+        pngs = sorted(folder.glob("*.png"))
+        if not pngs:
+            continue
+        try:
+            m = json.loads(manifest.read_text("utf-8"))
+        except Exception:
+            continue
+        fid = str(m.get("id") or folder.name)
+        png = pngs[0]
+        try:
+            data = ad.png_to_sprite_data(png, int(m.get("width") or 0) or None,
+                                         int(m.get("height") or 0) or None)
+        except Exception:
+            continue
+        sprites[fid] = data
+        entry = by_id.get(fid)
+        if entry is None:
+            entry = {
+                "id": fid, "name": str(m.get("name") or fid), "label": str(m.get("name") or fid),
+                "category": "misc", "file": png.name, "furniturePath": None,
+                "width": int(m.get("width") or 16), "height": int(m.get("height") or 16),
+                "footprintW": int(m.get("footprintW") or m.get("width") or 1),
+                "footprintH": int(m.get("footprintH") or m.get("height") or 1),
+                "isDesk": False, "canPlaceOnWalls": False, "canPlaceOnSurfaces": False,
+                "backgroundTiles": 0, "groupId": fid,
+            }
+            catalog.append(entry); by_id[fid] = entry
+        else:
+            entry["file"] = png.name
+            if m.get("name"):
+                entry["name"] = str(m.get("name"))
+    return catalog, sprites
+
 def asset_messages(office):
     """원본 assetMessages.ts 와 같은 순서/모양: 캐릭터 → 펫 → 타일 → 가구."""
     global _ASSET_CACHE
@@ -300,8 +347,9 @@ def asset_messages(office):
         floors = ad.decode_floors(A)
         walls = ad.decode_walls(A)
         carpets = ad.decode_carpets(A)
-        catalog = office.catalog
+        catalog = [dict(c) for c in office.catalog]
         sprites = ad.decode_furniture(A, catalog)
+        catalog, sprites = _merge_external_furniture(catalog, sprites)
         pets, names = ad.decode_pets(A)
         _ASSET_CACHE = (floors, walls, carpets, catalog, sprites, pets, names)
         print("[assets] floors %d · walls %d · carpets %d · furniture %d · pets %d"
@@ -552,6 +600,9 @@ async def api_external_import(request: web.Request) -> web.Response:
                       len(getattr(OFFICE.layout, "tiles", []) or []), len(getattr(OFFICE.layout, "furniture", []) or [])))
             except Exception as exc:
                 print("[레이아웃] 적용 실패: %s: %s" % (type(exc).__name__, exc))
+        global _ASSET_CACHE
+        _ASSET_CACHE = None
+        await broadcast(asset_messages(OFFICE))
         await broadcast([external_assets.loaded_message()])
         print("[외부 에셋] %s 가져옴 (%s)" % (payload.get("name"),
               payload.get("asset", {}).get("counts")))
