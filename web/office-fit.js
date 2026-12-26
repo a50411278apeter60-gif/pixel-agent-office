@@ -31,6 +31,11 @@
     '}',
     /* 캔버스를 감싸는 영역도 가운데 정렬해 좌우 여백이 생겨도 사무실이 중앙에 오게 한다 */
     'div.pa-office-host{display:flex !important;align-items:center !important;justify-content:center !important;}'
+  ,
+    /* 하단 채팅 막대도 같은 폭으로 맞춰 모바일과 같은 구성으로 보이게 */
+    '@media (min-width:940px){',
+    '  #pa-dock{max-width:820px !important;margin-left:auto !important;margin-right:auto !important;border-radius:12px 12px 0 0;}',
+    '}'
   ].join('\n');
   if (!document.getElementById('pa-office-fit-style')) {
     (document.head || document.documentElement).appendChild(style);
