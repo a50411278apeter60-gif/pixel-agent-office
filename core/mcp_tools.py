@@ -209,6 +209,19 @@ class McpTools:
             furn = raw.get("furniture") or []
             tables = [f for f in furn if str(f.get("type", "")).startswith("TABLE")]
             chairs = [f for f in furn if "CHAIR" in str(f.get("type", ""))]
+            # 탁자 바로 옆(위/아래 한 칸, 좌우 한 칸) 의자를 먼저 채운다 → 회의실에 둘러앉는다
+            near = []
+            for t in tables:
+                tc, tr = int(t["col"]), int(t["row"])
+                tw = 3
+                cand = [(tc - 1, tr), (tc + tw, tr)]
+                for dc in range(tw):
+                    cand.append((tc + dc, tr - 1))
+                    cand.append((tc + dc, tr + 1))
+                for c in cand:
+                    if any(int(ch["col"]) == c[0] and int(ch["row"]) == c[1] for ch in chairs):
+                        near.append(c)
+            out.extend(near)
             for c in chairs:
                 out.append((int(c["col"]), int(c["row"])))
             for t in tables:

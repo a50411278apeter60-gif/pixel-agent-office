@@ -372,7 +372,8 @@ async def api_agents(request: web.Request) -> web.Response:
     """직원 목록/추가/삭제."""
     if request.method == "GET":
         rows = [{"id": n, "key": a.id, "name": a.profile.name, "role": a.profile.role,
-                 "status": a.status, "activity": a.activity, "seatId": a.seat_id}
+                 "status": a.status, "activity": a.activity, "seatId": a.seat_id,
+                 "col": getattr(a, "col", None), "row": getattr(a, "row", None)}
                 for n, a in enumerate(OFFICE.agents.values(), 1)]
         return web.json_response({"ok": True, "agents": rows, "count": len(rows)})
     if request.method == "POST":
