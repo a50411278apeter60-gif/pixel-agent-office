@@ -345,6 +345,27 @@ def detail_transfer(new_im, orig_path):
             src[x, y] = (min(255, int(r * f)), min(255, int(g * f)), min(255, int(b * f)), a)
     return new_im
 
+
+def themed_sprite(orig_path, pal, sp):
+    """원본 그림의 실루엣·디테일은 그대로 두고, 재질 색 + 테마 표면 구조만 입힌다.
+
+    v4 초기 방식(직접 그린 도형)은 실루엣이 뭉개져 '이상한 에셋'이 됐다.
+    이 방식은 원본 픽셀 알파를 마스크로 써서 판자·육각·비늘·거미줄 같은 구조만 덧칠한다.
+    """
+    base = V3.recolor_material(Image.open(orig_path), pal)
+    W, H = base.size
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    col = tuple(int(c * 0.55) for c in rgb(pal["wood"]))
+    surface(od, (0, 0, W - 1, H - 1), col, sp, 1)
+    # 표면 구조를 60% 투명도로 얹고, 원본 알파로 잘라 실루엣을 유지한다
+    overlay.putalpha(overlay.split()[3].point(lambda a: int(a * 0.45)))
+    mask = base.split()[3]
+    clipped = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    clipped.paste(overlay, (0, 0), mask)
+    out = Image.alpha_composite(base, clipped)
+    return out
+
 def preview(L, name, out, th):
     T = 16
     sp = shape_of(th)
@@ -377,9 +398,11 @@ def preview(L, name, out, th):
                 continue
             w = max(1, int(meta.get("width", 16)) // 16)
             h = max(1, int(meta.get("height", 16)) // 16)
-            im = draw_shape(f["type"], w, h, th["pal"], sp)
-            if im is not None and meta.get("furniturePath") and (WEB / "assets" / meta["furniturePath"]).is_file():
-                im = detail_transfer(im, WEB / "assets" / meta["furniturePath"])
+            src_p = WEB / "assets" / meta["furniturePath"] if meta.get("furniturePath") else None
+            if th["key"] == "office" or src_p is None or not src_p.is_file():
+                im = None
+            else:
+                im = themed_sprite(src_p, th["pal"], sp)
             if im is None:
                 src = WEB / "assets" / meta["furniturePath"]
                 im = V3.recolor_material(Image.open(src), th["pal"]) if src.is_file() else None
@@ -410,19 +433,16 @@ def main():
         for c in CATALOG:
             w = max(1, int(c.get("width", 16)) // 16)
             h = max(1, int(c.get("height", 16)) // 16)
-            im = draw_shape(c["id"], w, h, th["pal"], sp)
-            if im is not None:
-                src_p = WEB / "assets" / c["furniturePath"] if c.get("furniturePath") else None
-                if src_p is not None and src_p.is_file():
-                    im = detail_transfer(im, src_p)     # 모양은 새로, 디테일은 원본 구조로
+            if th["key"] == "office":
+                continue                                  # 기본 사무실은 원본 그림을 그대로 쓴다
+            src_p = WEB / "assets" / c["furniturePath"] if c.get("furniturePath") else None
+            if src_p is not None and src_p.is_file():
+                im = themed_sprite(src_p, th["pal"], sp)  # 원본 실루엣 유지 + 테마 재질/표면
                 drawn += 1
             else:
-                src = WEB / "assets" / c["furniturePath"] if c.get("furniturePath") else None
-                if src is not None and src.is_file():
-                    im = V3.recolor_material(Image.open(src), th["pal"])
-                    recol += 1
-                else:
-                    im = Image.new("RGBA", (16 * w, 16 * h), rgb(th["pal"]["metal"]))
+                im = draw_shape(c["id"], w, h, th["pal"], sp)
+            if im is None:
+                im = Image.new("RGBA", (16 * w, 16 * h), rgb(th["pal"]["metal"]))
             dd = folder / "assets" / c["id"]
             dd.mkdir(parents=True, exist_ok=True)
             im.save(dd / (c["id"] + ".png"))
