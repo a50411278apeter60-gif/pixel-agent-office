@@ -342,6 +342,11 @@ def _assignee(dres: str) -> str:
     return who
 
 
+def dispatch_guidance() -> str:
+    """배정 지시서를 아주 상세하게 쓰도록 시스템 프롬프트에 붙이는 안내."""
+    return DISPATCH_SPEC
+
+
 def _summarize(steps: list) -> str:
     """도구 이름·출력 원문은 절대 노출하지 않고 사람 말로 정리한다."""
     if not steps:
@@ -375,3 +380,14 @@ def _err(text: str, status: int) -> str:
     except Exception:
         m = None
     return "HTTP %d · %s" % (status, m or text[:400])
+
+
+# 업무 배정 지시서 규격: 모델이 이 형식으로 아주 상세하게 쓰도록 강제한다
+DISPATCH_SPEC = """[지시서 작성 규격 — 반드시 모두 채운다]
+1. 목표: 무엇을 왜 만드는지 2~3문장.
+2. 결과물: 파일 경로와 형식(project/<번호>-<제목>/index.html 등)을 명시.
+3. 세부 단계: 번호를 붙여 5~10단계. 각 단계는 실행 가능한 동작(무엇을 읽고, 쓰고, 실행할지).
+4. 사용할 도구: 필요한 도구 이름을 단계마다 적는다(write_file, run_command, py_run, git_status …).
+5. 완료 조건(검증): 화면에 보여야 하는 요소, 통과해야 하는 명령, 기대 출력.
+6. 제약: 하지 말아야 할 것(예: 실제 결제 금지, 외부 전송 금지).
+7. 보고 형식: 완료 시 [완료 보고]에 만든 파일·검증 결과·남은 일을 적는다."""

@@ -136,7 +136,9 @@ def save(data: Dict[str, Any]) -> Dict[str, Any]:
 def build_system(name: str, role: str, agent_id: int | None = None) -> str:
     """원본 규칙 + 전체 개인 설정 + 직원별 개인 설정."""
     data = load()
-    parts = [BASE_RULES, "\n너의 이름은 %s이고 역할은 %s이다." % (name, role or "직원")]
+    parts = [BASE_RULES, "\n너의 이름은 %s이고 역할은 %s이다." % (name, role or "직원"),
+             "\n[업무 배정] 다른 직원에게 일을 줄 때는 dispatch_orders 를 쓰고, 지시서를 아래 규격에 맞춰 아주 상세히 쓴다.",
+             _with_dispatch_spec("")]
     if data.get("global"):
         parts.append("\n[전체 개인 설정]\n" + data["global"])
     if agent_id is not None:
@@ -161,3 +163,13 @@ EXTRA_TOOLS_KO = """
 
 [파일 작성 규칙] 코드와 문서는 답변 글에 붙이지 말고 write_file 로 저장한다. 여러 파일이면 파일마다 호출하고, 저장 후 read_file·list_dir 로 실제 생성 여부를 확인한다. Termux가 없어 실행하지 못한 도구가 있으면 그 사실과 설치 방법을 사용자에게 알린다.
 """
+
+
+def _with_dispatch_spec(text: str) -> str:
+    """업무 배정 지시서를 아주 상세하게 쓰도록 규격을 덧붙인다."""
+    try:
+        from . import ai_config
+        spec = ai_config.dispatch_guidance()
+    except Exception:
+        return text
+    return text + "\n\n" + spec

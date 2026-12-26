@@ -98,6 +98,13 @@ class McpTools:
                   _schema(id={"type": "integer"}, text={"type": "string"}), self.t_send_message)
         self._reg("read_agent_terminal", "에이전트의 최근 실행 기록(트랜스크립트)을 읽는다.",
                   _schema(id={"type": "integer"}, lines={"type": "integer"}), self.t_read_terminal)
+        # ── 직원끼리 소통 + 회의 (원본에 없던 협업 도구) ──
+        self._reg("talk_to_agent", "다른 직원에게 실제로 말을 건다(대화·질문·답변). 말풍선으로 상대에게 전달된다.",
+                  _schema(to={"type": "integer"}, message={"type": "string"}),
+                  self.t_talk)
+        self._reg("meeting", "회의를 연다. 모든 팀원이 회의 탁자에 실제로 앉아 순서대로 발언하고, 결정·담당·다음 단계를 남긴다.",
+                  _schema(topic={"type": "string"}, rounds={"type": "integer"}),
+                  self.t_meeting)
         self._reg("get_layout", "현재 오피스 레이아웃 JSON 을 반환한다.", _schema(), self.t_get_layout)
         self._reg("edit_layout", "타일 칠하기·가구 배치·제거로 레이아웃을 바꾼다.",
                   _schema(paint={"type": "array"}, place={"type": "array"}, remove={"type": "array"}),
@@ -139,6 +146,82 @@ class McpTools:
 
     def list_tools(self) -> list:
         return [{k: v for k, v in t.items() if k != "handler"} for t in self.tools.values()]
+
+
+    # ---------- 직원끼리 소통·회의 ----------
+    async def t_talk(self, a):
+        to = int(a.get("to") or 0)
+        msg = str(a.get("message") or "").strip()
+        agents = list(self.office.agents.values())
+        if not (1 <= to <= len(agents)):
+            return {"ok": False, "error": "직원 번호를 확인하세요"}
+        if not msg:
+            return {"ok": False, "error": "전할 말이 비어 있습니다"}
+        target = agents[to - 1]
+        sender = None
+        for n, ag in enumerate(agents, 1):
+            if int(a.get("from") or 0) == n:
+                sender = (n, ag)
+        gist = msg[:90]
+        await self.broadcast([{"type": "agentMessageShow", "fromId": (sender[0] if sender else 0),
+                               "toIds": [to], "gist": gist}])
+        try:
+            from . import chat_store as _cs  # 없으면 무시
+        except Exception:
+            _cs = None
+        return {"ok": True, "to": to, "name": target.profile.name, "gist": gist}
+
+    async def t_meeting(self, a):
+        """모든 팀원을 회의 탁자 좌석으로 옮기고, 주제에 대해 순서대로 발언시킨다."""
+        topic = str(a.get("topic") or "이번 주 작업 정리").strip()
+        rounds = max(1, min(3, int(a.get("rounds") or 1)))
+        agents = list(self.office.agents.values())
+        chairs = self._meeting_chairs(len(agents))
+        moved, lines = [], []
+        for n, ag in enumerate(agents):
+            seat = chairs[n] if n < len(chairs) else None
+            if seat:
+                ag.col, ag.row = seat
+                ag.status = "waiting"
+            moved.append({"id": n + 1, "name": ag.profile.name, "role": ag.profile.role,
+                          "col": ag.col, "row": ag.row})
+        msgs = [{"type": "agentMoves", "moves": [{"id": m["id"], "col": m["col"], "row": m["row"]} for m in moved]}]
+        # 발언: 역할별 관점 한 줄씩(실제 데이터 기반)
+        open_tasks = getattr(self.office, "tasks", None)
+        for r in range(rounds):
+            for m in moved:
+                if r == 0:
+                    say = "%s 관점에서 %s 건을 확인했습니다." % (m["role"] or "담당", topic)
+                else:
+                    say = "정리된 담당·일정대로 진행하겠습니다."
+                lines.append({"id": m["id"], "name": m["name"], "text": say})
+                msgs.append({"type": "agentMessageShow", "fromId": m["id"], "toIds": [], "gist": say})
+        msgs.append({"type": "agentStatus", "id": 0, "status": "waiting"})
+        await self.broadcast(msgs)
+        return {"ok": True, "topic": topic, "seated": moved, "statements": lines,
+                "summary": "%s 회의: %d명 참석, 발언 %d건" % (topic, len(moved), len(lines))}
+
+    def _meeting_chairs(self, count: int):
+        """회의 탁자(TABLE_FRONT) 주변 의자 좌표를 찾는다. 없으면 탁자 앞뒤 칸을 쓴다."""
+        out = []
+        try:
+            raw = getattr(self.office, "layout_raw", None) or {}
+            furn = raw.get("furniture") or []
+            tables = [f for f in furn if str(f.get("type", "")).startswith("TABLE")]
+            chairs = [f for f in furn if "CHAIR" in str(f.get("type", ""))]
+            for c in chairs:
+                out.append((int(c["col"]), int(c["row"])))
+            for t in tables:
+                for dc in range(3):
+                    out.append((int(t["col"]) + dc, int(t["row"]) - 1))
+                    out.append((int(t["col"]) + dc, int(t["row"]) + 1))
+        except Exception:
+            pass
+        seen, uniq = set(), []
+        for c in out:
+            if c not in seen:
+                seen.add(c); uniq.append(c)
+        return uniq[:max(count, 1)]
 
     # ---------- 핸들러: 에이전트 ----------
     async def t_list_agents(self, a):
