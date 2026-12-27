@@ -86,6 +86,69 @@ def _url(base: str, path: str) -> str:
     return b + path
 
 
+
+def normalize_messages(messages: list) -> list:
+    """대화 역할을 user/assistant 교대로 정리한다.
+
+    LM Studio(llama.cpp) 의 채팅 템플릿은 "Conversation roles must alternate
+    user/assistant/user/assistant" 를 요구하며, 같은 역할이 연속되거나 tool 메시지가
+    섞이면 400 을 돌려준다. 그래서 보내기 전에 한 번 정리한다.
+      - 빈 내용 제거, content 를 문자열로
+      - system 은 맨 앞 하나로 합침
+      - 같은 역할이 연속되면 내용을 합쳐 하나로
+      - role=="tool" 은 결과 설명을 담은 user 메시지로 바꿈
+      - 첫 메시지는 user 로 시작(없으면 안내 문구 추가)
+    """
+    cleaned = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "user")
+        content = m.get("content")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False)
+        content = content.strip()
+        if role == "tool":
+            name = m.get("name") or "도구"
+            content = "[도구 %s 실행 결과]\n%s" % (name, content)
+            role = "user"
+        if role not in ("system", "user", "assistant"):
+            role = "user"
+        if not content:
+            continue
+        cleaned.append({"role": role, "content": content})
+
+    systems = [m["content"] for m in cleaned if m["role"] == "system"]
+    rest = [m for m in cleaned if m["role"] != "system"]
+    merged = []
+    for m in rest:
+        if merged and merged[-1]["role"] == m["role"]:
+            merged[-1]["content"] += "\n\n" + m["content"]
+        else:
+            merged.append(dict(m))
+    while merged and merged[0]["role"] == "assistant":
+        merged.pop(0)                      # 대화는 user 로 시작해야 한다
+    if not merged:
+        merged = [{"role": "user", "content": "계속 진행해 주세요."}]
+    if merged[0]["role"] != "user":
+        merged.insert(0, {"role": "user", "content": "시작합니다."})
+    out = []
+    if systems:
+        out.append({"role": "system", "content": "\n\n".join(systems)})
+    out.extend(merged)
+    return out
+
+
+def _needs_alternation_fallback(res: dict) -> bool:
+    """LM Studio 류의 '역할 교대/템플릿' 400 인지 판별."""
+    if res.get("ok") or res.get("status") not in (400, 422):
+        return False
+    err = str(res.get("error") or "").lower()
+    keys = ("alternate", "roles", "jinja", "parser", "template", "tool")
+    return any(k in err for k in keys)
+
 async def chat(messages: list[dict], cfg: dict | None = None, timeout: int = 90) -> dict:
     """OpenAI 호환 /chat/completions 호출. 실제 오류를 그대로 돌려준다."""
     cfg = cfg or load()
@@ -97,7 +160,7 @@ async def chat(messages: list[dict], cfg: dict | None = None, timeout: int = 90)
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
-    body = {"model": model, "messages": messages,
+    body = {"model": model, "messages": normalize_messages(messages),
             "temperature": float(cfg.get("temperature", 0.7)),
             "max_tokens": int(cfg.get("max_tokens", 1024))}
     url = _url(base, "/chat/completions")
@@ -266,7 +329,7 @@ async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: in
     if key:
         headers["Authorization"] = "Bearer " + key
     tools = tool_schema()
-    convo = list(messages)
+    convo = normalize_messages(messages)
     steps = []
     for _ in range(max(1, min(max_steps, MAX_STEPS))):
         body = {"model": model, "messages": convo,
@@ -280,7 +343,32 @@ async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: in
                 async with s.post(url, headers=headers, json=body) as r:
                     text = await r.text()
                     if r.status >= 400:
-                        return {"ok": False, "status": r.status, "url": url, "error": _err(text, r.status)}
+                        err = _err(text, r.status)
+                        res = {"ok": False, "status": r.status, "url": url, "error": err}
+                        if _needs_alternation_fallback(res):
+                            # LM Studio 처럼 역할 교대를 강제하는 서버: 도구 없이 정리된 대화로 다시 시도
+                            plain = normalize_messages(convo)
+                            tail = "위 도구 실행 결과를 바탕으로 한국어로 이어서 답해 주세요."
+                            # 마지막이 user 면 이어 붙인다(역할이 겹치면 다시 400 이 난다)
+                            if plain and plain[-1]["role"] == "user":
+                                plain[-1]["content"] += "\n\n" + tail
+                            else:
+                                plain.append({"role": "user", "content": tail})
+                            body2 = {"model": model, "messages": plain,
+                                     "temperature": float(cfg.get("temperature", 0.7)),
+                                     "max_tokens": int(cfg.get("max_tokens", 1024))}
+                            async with s.post(url, headers=headers, json=body2) as r2:
+                                t2 = await r2.text()
+                                if r2.status >= 400:
+                                    return {"ok": False, "status": r2.status, "url": url,
+                                            "error": _err(t2, r2.status)}
+                                j2 = json.loads(t2)
+                            ch2 = (j2.get("choices") or [{}])[0]
+                            return {"ok": True, "reply": (ch2.get("message") or {}).get("content")
+                                    or ch2.get("text") or _summarize(steps),
+                                    "steps": steps, "model": j2.get("model", model),
+                                    "fallback": "no-tools"}
+                        return res
                     j = json.loads(text)
         except Exception as exc:
             return {"ok": False, "url": url, "error": "%s: %s" % (type(exc).__name__, exc)}
