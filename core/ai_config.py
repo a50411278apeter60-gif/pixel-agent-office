@@ -152,9 +152,10 @@ def _needs_alternation_fallback(res: dict) -> bool:
     keys = ("alternate", "roles", "jinja", "parser", "template", "tool")
     return any(k in err for k in keys)
 
-async def chat(messages: list[dict], cfg: dict | None = None, timeout: int = 90) -> dict:
+async def chat(messages: list[dict], cfg: dict | None = None, timeout: int | None = None) -> dict:
     """OpenAI 호환 /chat/completions 호출. 실제 오류를 그대로 돌려준다."""
     cfg = cfg or load()
+    timeout = timeout or call_timeout(cfg, 90)
     base, model, key = cfg.get("base_url", ""), cfg.get("model", ""), cfg.get("api_key", "")
     if not base:
         return {"ok": False, "error": "base_url 이 비어 있습니다"}
@@ -219,8 +220,44 @@ def mcp_schema() -> list:
     return out
 
 
-def tool_schema() -> list:
-    """모델에게 줄 OpenAI function 도구 목록(실제 실행되는 도구만)."""
+
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "::1", "192.168.", "10.", ".local", "host.docker.internal")
+
+
+def is_local(cfg: dict) -> bool:
+    """LM Studio·Ollama 처럼 이 컴퓨터/사내에서 도는 서버인지."""
+    base = str((cfg or {}).get("base_url") or "").lower()
+    return any(h in base for h in LOCAL_HOSTS)
+
+
+def prompt_mode(cfg: dict) -> str:
+    """'lite' 면 간결 프롬프트, 'full' 이면 원본 전체. auto 는 로컬이면 lite."""
+    mode = str((cfg or {}).get("prompt_mode") or "auto").lower()
+    if mode in ("lite", "full"):
+        return mode
+    return "lite" if is_local(cfg) else "full"
+
+
+def call_timeout(cfg: dict, default_remote: int = 120) -> int:
+    """로컬 모델은 프롬프트 처리가 느리므로 넉넉히(기본 300초)."""
+    try:
+        v = int((cfg or {}).get("timeout") or 0)
+    except Exception:
+        v = 0
+    if v > 0:
+        return v
+    return 300 if is_local(cfg) else default_remote
+
+def _short(text: str, limit: int = 60) -> str:
+    t = " ".join(str(text or "").split())
+    return t if len(t) <= limit else t[: limit - 1] + "…"
+
+
+def tool_schema(lite: bool = False) -> list:
+    """모델에게 줄 OpenAI function 도구 목록(실제 실행되는 도구만).
+
+    lite=True 면 설명을 짧게 잘라 프롬프트 처리 시간을 줄인다(로컬 소형 모델용).
+    """
     out = []
     try:
         from . import tools_extra
@@ -228,9 +265,11 @@ def tool_schema() -> list:
             props, req = {}, []
             for a in t.get("args") or []:
                 name, default, desc = (list(a) + ["", "", ""])[:3]
-                props[name] = {"type": "string", "description": desc + ((" (기본 %s)" % default) if default else "")}
+                d = _short(desc, 40) if lite else desc
+                props[name] = {"type": "string", "description": d + ((" (기본 %s)" % default) if default else "")}
+            desc = "%s — %s" % (t.get("desc", ""), t.get("cmd", ""))
             out.append({"type": "function", "function": {
-                "name": t["name"], "description": "%s — %s" % (t.get("desc", ""), t.get("cmd", "")),
+                "name": t["name"], "description": _short(desc, 70) if lite else desc,
                 "parameters": {"type": "object", "properties": props, "required": req}}})
     except Exception:
         pass
@@ -240,6 +279,19 @@ def tool_schema() -> list:
     except Exception:
         pass
     out.extend(mcp_schema())
+    if lite:
+        # 로컬 소형 모델은 도구 목록만으로도 프롬프트가 무거워진다 → 핵심 도구만 남긴다
+        keep = {"sys_pwd", "sys_ls", "sys_cat", "read_file", "write_file", "edit_file",
+                "run_command", "run_python", "pip_install", "git_status", "list_workers",
+                "dispatch_orders", "create_task", "complete_task", "list_tasks",
+                "talk_to_agent", "meeting", "sys_date"}
+        slim = []
+        for t in out:
+            fn = t.get("function") or {}
+            if fn.get("name") in keep:
+                slim.append(t)
+        if slim:
+            out = slim
     return out
 
 
@@ -319,9 +371,12 @@ def tool_activity(name: str, args: dict) -> str:
 
 
 async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: int = MAX_STEPS,
-                          on_event=None) -> dict:
+                          on_event=None, lite: bool | None = None) -> dict:
     """모델이 tool_calls 를 돌려주면 실제 실행 후 되돌려 다시 묻는다(최대 max_steps)."""
     cfg = cfg or load()
+    if lite is None:
+        lite = prompt_mode(cfg) == "lite"
+    timeout_s = call_timeout(cfg)
     base, model, key = cfg.get("base_url", ""), cfg.get("model", ""), cfg.get("api_key", "")
     if not base:
         return {"ok": False, "error": "base_url 이 비어 있습니다"}
@@ -331,7 +386,7 @@ async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: in
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
-    tools = tool_schema()
+    tools = tool_schema(lite=bool(lite))
     convo = normalize_messages(messages)
     steps = []
     for _ in range(max(1, min(max_steps, MAX_STEPS))):
@@ -342,7 +397,7 @@ async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: in
             body["tools"] = tools
             body["tool_choice"] = "auto"
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as s:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_s)) as s:
                 async with s.post(url, headers=headers, json=body) as r:
                     text = await r.text()
                     if r.status >= 400:

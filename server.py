@@ -765,7 +765,11 @@ async def run_chat(aid: int, text: str) -> dict:
     if not (_conv and _conv[-1].get("role") == "user" and str(_conv[-1].get("text") or "") == text):
         chat_append(aid, "user", text)
     hist = chat_read(aid, 20)
-    msgs = [{"role": "system", "content": prompts.build_system(ag.profile.name, ag.profile.role, aid)}]
+    _cfg = ai_config.load()
+    _lite = ai_config.prompt_mode(_cfg) == "lite"
+    _sys = (prompts.build_system_lite(ag.profile.name, ag.profile.role, aid) if _lite
+            else prompts.build_system(ag.profile.name, ag.profile.role, aid))
+    msgs = [{"role": "system", "content": _sys}]
     msgs += [{"role": m["role"], "content": m["text"]} for m in hist if m.get("role") in ("user", "assistant")]
     # 원본과 같은 실시간 말풍선: 도구 시작/끝, 상태, 대사(gist)를 즉시 방송한다
     import uuid as _uuid
@@ -788,7 +792,7 @@ async def run_chat(aid: int, text: str) -> dict:
             await broadcast([{"type": "agentToolsClear", "id": aid}])
 
     await broadcast([{"type": "agentStatus", "id": aid, "status": "active"}])
-    res = await ai_config.chat_with_tools(msgs, on_event=bubble)
+    res = await ai_config.chat_with_tools(msgs, _cfg, on_event=bubble, lite=_lite)
     await broadcast([{"type": "agentToolsClear", "id": aid},
                      {"type": "agentStatus", "id": aid, "status": "waiting"}])
     if res.get("ok"):

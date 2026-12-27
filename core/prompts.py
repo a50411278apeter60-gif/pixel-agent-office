@@ -133,6 +133,31 @@ def save(data: Dict[str, Any]) -> Dict[str, Any]:
     return clean
 
 
+
+def build_system_lite(name: str, role: str, agent_id: int | None = None) -> str:
+    """로컬 소형 모델용 '간결' 시스템 프롬프트.
+
+    원본 프롬프트 전체(약 2만 자)는 LM Studio 같은 로컬 추론에서 프롬프트 처리에
+    수십 초가 걸려 타임아웃을 만든다. 규칙의 핵심만 남겨 3천 자 안쪽으로 줄인다.
+    """
+    data = load()
+    lines = [
+        "너는 픽셀 오피스의 직원 '%s'(%s)이다. 한국어로 짧고 분명하게 답한다." % (name, role or "직원"),
+        "규칙:",
+        "1) 실제로 할 수 있는 일은 도구를 호출해 처리한다. 없는 도구는 쓰지 않는다.",
+        "2) 파일 작업은 project/<번호>-<제목>/ 아래에 저장한다.",
+        "3) 다른 직원에게 일을 줄 때는 dispatch_orders 를 쓰고, 지시서에 목표·산출물·검수 기준을 적는다.",
+        "4) 결과는 3~6줄로 요약하고, 만든 파일 경로를 함께 적는다.",
+        "5) 모르면 모른다고 말하고 확인이 필요한 것은 한 가지만 묻는다.",
+    ]
+    if data.get("global"):
+        lines.append("[전체 개인 설정]\n" + str(data["global"])[:800])
+    if agent_id is not None:
+        mine = data["agents"].get(str(agent_id))
+        if mine:
+            lines.append("[%s 전용 설정]\n%s" % (name, str(mine)[:400]))
+    return "\n".join(lines)
+
 def build_system(name: str, role: str, agent_id: int | None = None) -> str:
     """원본 규칙 + 전체 개인 설정 + 직원별 개인 설정."""
     data = load()
