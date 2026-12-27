@@ -118,6 +118,9 @@ def normalize_messages(messages: list) -> list:
             role = "user"
         if not content:
             continue
+        # 완전히 같은 메시지가 연속되면 하나만 남긴다(재시도로 중복된 경우)
+        if cleaned and cleaned[-1]["role"] == role and cleaned[-1]["content"] == content:
+            continue
         cleaned.append({"role": role, "content": content})
 
     systems = [m["content"] for m in cleaned if m["role"] == "system"]

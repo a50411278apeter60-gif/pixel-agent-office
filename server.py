@@ -759,7 +759,11 @@ async def run_chat(aid: int, text: str) -> dict:
     if not (1 <= aid <= len(agents)):
         return {"ok": False, "error": "직원을 찾을 수 없습니다"}
     ag = agents[aid - 1]
-    chat_append(aid, "user", text)
+    # 재시도(큐) 때 같은 메시지가 또 쌓이지 않게: 마지막 기록이 같은 사용자 메시지면 건너뛴다
+    # 마지막 '대화' 메시지(오류 기록 제외)가 같은 사용자 메시지면 다시 쌓지 않는다
+    _conv = [m for m in chat_read(aid, 12) if m.get("role") in ("user", "assistant")]
+    if not (_conv and _conv[-1].get("role") == "user" and str(_conv[-1].get("text") or "") == text):
+        chat_append(aid, "user", text)
     hist = chat_read(aid, 20)
     msgs = [{"role": "system", "content": prompts.build_system(ag.profile.name, ag.profile.role, aid)}]
     msgs += [{"role": m["role"], "content": m["text"]} for m in hist if m.get("role") in ("user", "assistant")]
