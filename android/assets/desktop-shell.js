@@ -27,16 +27,26 @@
     '  #pa-dock{left:auto !important;right:0 !important;top:0 !important;bottom:0 !important;',
     '    width:' + PANEL_W + 'px !important;max-width:none !important;height:100vh !important;',
     '    border-top:0 !important;border-left:2px solid #3a3a56 !important;border-radius:0 !important;',
-    '    box-shadow:-8px 0 24px rgba(0,0,0,.5) !important;display:flex !important;flex-direction:column !important;}',
+    '    box-shadow:-8px 0 24px rgba(0,0,0,.5) !important;flex-direction:column !important;}',
+    /* 보일 때만 flex. 편집기·설정 같은 전체화면 레이어가 열려 chat-dock 이 display:none 을 넣으면 그대로 숨는다 */
+    '  #pa-dock:not([style*="display: none"]){display:flex !important;}',
+    '  #pa-dock[style*="display: none"]{display:none !important;}',
     '  #pa-dock .pa-log{flex:1 1 auto !important;max-height:none !important;min-height:0 !important;overflow:auto !important;}',
     '  #pa-dock .pa-msg{max-width:92% !important;}',
     '  #pa-dock .pa-head{border-bottom:2px solid #2c2c44 !important;}',
     '  #pa-dock .pa-row{border-top:2px solid #2c2c44 !important;background:#151522;}',
     '  #pa-dock .pa-hint{padding-bottom:10px !important;}',
+    '  body.pa-dock-hidden #root{padding-right:0 !important;}',
     '  #root{padding-right:' + PANEL_W + 'px !important;padding-bottom:0 !important;',
     '    box-sizing:border-box !important;height:100vh !important;}',
     '  #root > div{height:100% !important;}',
     '  #pa-panel{right:' + (PANEL_W + 12) + 'px !important;}',
+    '}',
+    /* 1100~1399px 처럼 좁은 데스크톱은 패널을 조금 줄여 사무실이 눌리지 않게 */
+    '@media (min-width:1100px) and (max-width:1399px){',
+    '  #pa-dock{width:320px !important;}',
+    '  #root{padding-right:320px !important;}',
+    '  #pa-panel{right:332px !important;}',
     '}',
     '#pa-dock .pa-meta{display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f0f19;',
     '  border-bottom:1px solid #26263a;color:#9a9ab5;font-size:11px;letter-spacing:.2px;white-space:nowrap;overflow:hidden}',
@@ -121,6 +131,20 @@
     return changed;
   }
   setInterval(translateText, 800);
+
+
+  /* 도크가 숨겨지면(편집기·설정 등 전체화면 레이어) body 에 표시를 달아 #root 여백도 푼다 */
+  function syncDockHidden() {
+    var dock = document.getElementById('pa-dock');
+    if (!dock) return;
+    var hidden = dock.style.display === 'none';
+    document.body.classList.toggle('pa-dock-hidden', hidden);
+  }
+  try {
+    new MutationObserver(syncDockHidden).observe(document.documentElement,
+      { subtree: true, attributes: true, attributeFilter: ['style'] });
+  } catch (e) { /* 아래 인터벌이 처리 */ }
+  setInterval(syncDockHidden, 400);
 
   var tries = 0;
   var timer = setInterval(function () {
