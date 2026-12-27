@@ -366,6 +366,35 @@ def themed_sprite(orig_path, pal, sp):
     out = Image.alpha_composite(base, clipped)
     return out
 
+
+def harmonious_floor(pal):
+    """테마 바닥색을 '한 팔레트 안'에서 만든다.
+
+    예전에는 바닥 타일 1·4·7·9 를 서로 다른 색상(빨강·초록·파랑)으로 칠해서
+    방이 네 가지 원색으로 갈라져 보였다("이거 왜이래"의 원인).
+    이제 테마의 나무/강조색 색상(hue)을 기준으로 밝기만 조금씩 달리한 톤 4개를 쓴다.
+    """
+    import colorsys
+    def hsv(hexstr):
+        r, g, b = [c / 255.0 for c in rgb(hexstr)]
+        h, s, v = colorsys.rgb_to_hsv(r, g, b)
+        return h * 360.0, s, v
+    h, s, v = hsv(pal["wood"])
+    ha, sa, va = hsv(pal["accent"])
+    base_s = min(0.42, max(0.22, s * 0.9))
+    base_b = max(-6, min(14, int((v - 0.5) * 40)))
+    # 네 타일 모두 '같은 색상 계열'에서 밝기·채도만 달리한다(방이 원색으로 갈라지지 않게)
+    variants = {
+        "1": (h, base_s, base_b),
+        "4": (h + 4, base_s * 0.82, base_b + 5),
+        "7": (h - 5, base_s * 0.9, base_b - 3),
+        "9": (h + 2, base_s * 0.66, base_b + 9),
+    }
+    out = {}
+    for k, (hh, ss, bb) in variants.items():
+        out[k] = {"h": round(hh % 360, 1), "s": round(ss * 100, 1), "b": int(bb), "c": 0}
+    return out
+
 def preview(L, name, out, th):
     T = 16
     sp = shape_of(th)
@@ -422,6 +451,8 @@ def main():
         if folder.exists():
             shutil.rmtree(folder)
         (folder / "assets").mkdir(parents=True)
+        th = dict(th)
+        th["colors"] = harmonious_floor(th["pal"])
         L = V3.themed_layout(th)
         (folder / "layout.json").write_text(json.dumps(L, ensure_ascii=False), "utf-8")
         (folder / "theme.json").write_text(json.dumps(
