@@ -75,9 +75,14 @@
     var boxW = box.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
     var boxH = box.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
     if (!boxW || !boxH) return;
-    var scale = Math.min(boxW / layoutRatio.cols, boxH / layoutRatio.rows);
-    if (!(scale > 0)) return;
-    if (scale >= 2) scale = Math.floor(scale * 4) / 4;   // 픽셀 아트는 정수 배율이 또렷하다
+    var raw = Math.min(boxW / layoutRatio.cols, boxH / layoutRatio.rows);
+    if (!(raw > 0)) return;
+    /*
+     * 타일 배율은 반드시 '정수'여야 한다.
+     * 소수 배율(예: 40.75px)이면 캐릭터는 칸 경계에 스냅되지만 이름표는 소수 좌표에 그려져
+     * 캐릭터와 어긋난다(명찰 위치가 안 맞는 원인). 정수 배율이면 둘이 정확히 맞는다.
+     */
+    var scale = Math.max(1, Math.floor(raw));
     var w = Math.round(layoutRatio.cols * scale);
     var h = Math.round(layoutRatio.rows * scale);
     /*

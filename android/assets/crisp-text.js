@@ -1,16 +1,15 @@
 /*
- * crisp-text.js — 픽셀 글꼴(FS Pixel Sans)을 그대로 쓰면서 숫자·영문이 뭉개지지 않게.
+ * crisp-text.js — 픽셀 글꼴(FS Pixel Sans)을 유지하면서 숫자·영문을 또렷하게.
  *
- * 뭉개지는 원인
- *  1) 픽셀 글꼴은 설계 격자(짝수 px)에 맞을 때만 선이 또렷하다. 11px·13px 같은 홀수 크기와
- *     안티에일리어싱이 겹치면 숫자·영문 획이 회색으로 번진다.
- *  2) 어두운 배경 위 흐린 회색 글씨는 대비가 낮아 더 안 보인다.
+ * 이전 버전의 문제: 자기 자신이 바꾼 font-size 를 다시 읽어 목표 크기를 계산해서,
+ * "키운다 → 넘친다 → 줄인다 → 자리가 난다 → 다시 키운다" 를 반복하며 글자가
+ * 커졌다 작아졌다 버벅였다. 또 style 속성 변화까지 관찰해 스스로를 다시 깨웠다.
  *
- * 해결(글꼴은 바꾸지 않는다)
- *  - 안티에일리어싱 끄기(-webkit-font-smoothing:none) + geometricPrecision
- *  - 작은 글씨 크기를 짝수 px 로 맞추고 최소 12px 보장
- *  - letter-spacing 0, 소수점 크기 금지
- *  - 작은 글씨의 흐린 색을 밝게 보정(대비 확보)
+ * 이번 방식(깜빡임 없음):
+ *  - 각 요소의 '원래' 글자 크기를 최초 1회만 기억(dataset.paBaseFs)하고, 그 값만 기준으로 삼는다.
+ *  - 목표 크기는 그 원래 크기에서 한 번만 계산해 dataset.paTargetFs 에 저장한다.
+ *  - 이미 목표대로면 아무 것도 하지 않는다(멱등). 다시 계산해도 같은 값이 나온다.
+ *  - 스스로 바꾼 style 변화에는 반응하지 않는다(관찰은 자식/텍스트 변화만).
  */
 (function () {
   'use strict';
@@ -27,34 +26,21 @@
     '  text-rendering:geometricPrecision !important;',
     '  font-synthesis:none !important;',
     '}',
-    /* 픽셀 글꼴은 자간이 벌어지면 획이 어긋난다 */
     'body *{letter-spacing:normal !important;word-spacing:normal !important;font-kerning:none !important;}',
-    /* 작은 라벨은 배경과 확실히 갈라지게 */
     'body *{text-shadow:none !important;}'
   ].join('\n');
   if (!document.getElementById('pa-crisp-text-style')) {
     (document.head || document.documentElement).appendChild(style);
   }
 
-  function isPixel(el, cs) {
+  function isPixel(cs) {
     return (cs.fontFamily || '').indexOf(PIXEL_FONT) >= 0;
   }
 
-  function snap(px, room, need) {
-    // room: 지금 들어갈 수 있는 폭, need: 원래 크기로 그렸을 때 필요한 폭
+  function evenDown(px) {
     var n = Math.round(px);
-    if (n % 2) n += 1;                       // 우선 짝수로 올려 또렷하게
-    var limit = (need > 0 && room > 0) ? Math.floor(n * room / need) : n;
-    if (limit < n) {                         // 올리면 넘칠 때는 내림
-      n = limit;
-      if (n % 2) n -= 1;
-    }
-    if (n < MIN_PX) {
-      // 최소 크기로도 자리가 모자라면 억지로 키우지 않는다(눌린 느낌의 원인)
-      var fitsMin = (need > 0 && room > 0) ? (MIN_PX * need / Math.max(px, 1)) <= room : true;
-      n = fitsMin ? MIN_PX : Math.max(8, Math.floor(px));
-    }
-    return Math.max(8, n);
+    if (n % 2) n -= 1;          // 내림 방향으로만 맞춘다(넘침 방지)
+    return Math.max(MIN_PX, n);
   }
 
   function luminance(rgb) {
@@ -64,73 +50,78 @@
     return (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255;
   }
 
-  function brighten(el, cs) {
-    var lum = luminance(cs.color);
-    if (lum >= 0.62) return false;
-    var alpha = 1;
-    var m = /rgba\(([^)]+)\)/.exec(cs.color || '');
-    if (m) {
-      var parts = m[1].split(',');
-      if (parts.length > 3) alpha = parseFloat(parts[3]);
-    }
-    // 흐린 회색 → 밝은 회백색(대비 확보). 완전 투명 요소는 건드리지 않는다.
-    if (alpha < 0.35) return false;
-    el.style.setProperty('color', 'rgba(232,232,244,' + Math.max(0.85, alpha) + ')', 'important');
-    return true;
-  }
+  var applying = false;
 
   function crisp() {
-    var els = document.querySelectorAll('body *');
+    if (applying) return 0;
+    applying = true;
     var fixed = 0;
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (el.id === 'pa-dock' || (el.closest && el.closest('#pa-dock'))) continue; // 우리 패널은 별도 규칙
-      var hasText = false;
-      for (var k = 0; k < el.childNodes.length; k++) {
-        var n = el.childNodes[k];
-        if (n.nodeType === 3 && n.nodeValue && n.nodeValue.trim()) { hasText = true; break; }
+    try {
+      var els = document.querySelectorAll('body *');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        if (el.id === 'pa-dock' || (el.closest && el.closest('#pa-dock'))) continue;
+        var hasText = false;
+        for (var k = 0; k < el.childNodes.length; k++) {
+          var n = el.childNodes[k];
+          if (n.nodeType === 3 && n.nodeValue && n.nodeValue.trim()) { hasText = true; break; }
+        }
+        if (!hasText) continue;
+        var cs = getComputedStyle(el);
+        if (!isPixel(cs)) continue;
+        if (cs.display === 'inline') continue;               // 인라인은 폭 측정 불가
+
+        // 원래 크기를 최초 1회만 기억한다(이후 우리가 바꾼 값에 영향받지 않음)
+        var base = parseFloat(el.dataset.paBaseFs || '');
+        if (!base) {
+          base = parseFloat(cs.fontSize) || 0;
+          if (!base) continue;
+          el.dataset.paBaseFs = String(base);
+        }
+        if (!el.dataset.paTargetFs) {
+          var room = el.clientWidth || 0;
+          var need = el.scrollWidth || 0;
+          var target = evenDown(base);
+          if (room > 12 && need > room + 1) {
+            // 원래 크기로도 넘치는 라벨은 더 줄이지 않고 말줄임으로 처리한다
+            el.style.setProperty('overflow', 'hidden', 'important');
+            el.style.setProperty('text-overflow', 'ellipsis', 'important');
+            el.style.setProperty('white-space', 'nowrap', 'important');
+          }
+          el.dataset.paTargetFs = String(target);
+        }
+        var want = parseFloat(el.dataset.paTargetFs);
+        if (want && Math.abs((parseFloat(cs.fontSize) || 0) - want) > 0.4) {
+          el.style.setProperty('font-size', want + 'px', 'important');
+          fixed += 1;
+        }
+        // 작은 글씨 대비 보정(한 번만)
+        if (base <= 15 && !el.dataset.paBright) {
+          el.dataset.paBright = '1';
+          if (luminance(cs.color) < 0.62) {
+            el.style.setProperty('color', 'rgba(232,232,244,0.9)', 'important');
+            fixed += 1;
+          }
+        }
       }
-      if (!hasText) continue;
-      var cs = getComputedStyle(el);
-      if (!isPixel(el, cs)) continue;
-      var size = parseFloat(cs.fontSize) || 0;
-      if (!size) continue;
-      // 인라인 요소는 clientWidth 가 0/1 로 나와 폭 판단이 불가능하다 → 건드리지 않는다
-      if (cs.display === 'inline' || cs.display === 'inline-block' && el.clientWidth < 12) continue;
-      var room = el.clientWidth || 0;
-      var need = el.scrollWidth || 0;
-      if (room > 0 && room < 12) continue;   // 폭이 1px 같은 라벨은 건드리면 오히려 눌린다
-      var target = snap(size, room, need);
-      if (Math.abs(target - size) > 0.4) {
-        el.style.setProperty('font-size', target + 'px', 'important');
-        fixed += 1;
-      }
-      // 한 줄짜리 라벨이 칸보다 길면 말줄임 처리
-      var single = cs.whiteSpace === 'nowrap' || (need > room + 1 && room > 0 && el.children.length === 0);
-      if (single && need > room + 1 && room > 0) {
-        el.style.setProperty('overflow', 'hidden', 'important');
-        el.style.setProperty('text-overflow', 'ellipsis', 'important');
-        el.style.setProperty('white-space', 'nowrap', 'important');
-        fixed += 1;
-      }
-      if (size <= 15 && brighten(el, cs)) fixed += 1;
+    } finally {
+      applying = false;
     }
     return fixed;
   }
 
-  var timer = setInterval(crisp, 900);
-  window.addEventListener('load', function () { setTimeout(crisp, 500); });
-
-  /* React 가 자주 다시 그려 인라인 스타일이 초기화되므로, DOM 변화 즉시 다시 적용한다. */
+  /* 화면이 다시 그려질 때만 한 번 더 적용한다(우리가 만든 style 변화에는 반응하지 않음) */
   var pending = null;
   function schedule() {
     if (pending) return;
-    pending = setTimeout(function () { pending = null; crisp(); }, 60);
+    pending = setTimeout(function () { pending = null; crisp(); }, 200);
   }
   try {
     var mo = new MutationObserver(schedule);
-    mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true,
-                                          attributeFilter: ['style', 'class'] });
-  } catch (e) { /* 관찰 실패해도 인터벌이 처리한다 */ }
+    mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  } catch (e) { /* 관찰 실패해도 아래 인터벌이 처리 */ }
+
+  window.addEventListener('load', function () { setTimeout(crisp, 300); });
+  setInterval(crisp, 2500);
   window.__paCrispText = crisp;
 })();
