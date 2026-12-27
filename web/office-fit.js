@@ -21,9 +21,8 @@
   style.textContent = [
     /* 오피스 캔버스: 격자 비율 고정 + 가운데 정렬 */
     'canvas.pa-office-fit{',
-    '  aspect-ratio:var(--pa-office-ratio, ' + COLS + ' / ' + ROWS + ') !important;',
     '  width:auto !important;',
-    '  height:100% !important;',
+    '  height:auto !important;',
     '  max-width:100% !important;',
     '  max-height:100% !important;',
     '  margin:auto !important;',
@@ -56,21 +55,69 @@
         var key = cols + 'x' + rows;
         if (key === ratioKey) return;
         ratioKey = key;
+        layoutRatio = { cols: cols, rows: rows };
         document.documentElement.style.setProperty('--pa-office-ratio', cols + ' / ' + rows);
+        fitAll();
       })
       .catch(function () {});
   }
   syncRatio();
   setInterval(syncRatio, 3000);
 
+
+  /* 비율을 지키는 최대 크기로 캔버스를 직접 배치한다(찌그러짐 방지) */
+  var layoutRatio = { cols: COLS, rows: ROWS };
+  function fitCanvasSize(c) {
+    var host = c.parentElement;
+    if (!host) return;
+    var box = host.parentElement || host;
+    var cs = getComputedStyle(box);
+    var boxW = box.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    var boxH = box.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+    if (!boxW || !boxH) return;
+    var scale = Math.min(boxW / layoutRatio.cols, boxH / layoutRatio.rows);
+    if (!(scale > 0)) return;
+    if (scale >= 2) scale = Math.floor(scale * 4) / 4;   // 픽셀 아트는 정수 배율이 또렷하다
+    var w = Math.round(layoutRatio.cols * scale);
+    var h = Math.round(layoutRatio.rows * scale);
+    /*
+     * 원본 앱은 '컨테이너 크기'로 캔버스 내부 버퍼를 잡고 그 안에 오피스를 채워 그린다.
+     * 그래서 캔버스만 줄이면 버퍼는 넓은 채로 남아 타일이 가로로 늘어나 보인다(눌림).
+     * → 컨테이너(부모)를 격자 비율 크기로 만들고, 캔버스는 그 100% 로 둔다.
+     */
+    var key = w + 'x' + h;
+    if (host.dataset.paFit === key) return;
+    host.dataset.paFit = key;
+    host.style.setProperty('width', w + 'px', 'important');
+    host.style.setProperty('height', h + 'px', 'important');
+    host.style.setProperty('flex', '0 0 auto', 'important');
+    c.style.setProperty('width', '100%', 'important');
+    c.style.setProperty('height', '100%', 'important');
+    scheduleReminder();
+  }
+
+  function fitAll() {
+    var list = document.querySelectorAll('canvas');
+    for (var i = 0; i < list.length; i++) {
+      if (isOfficeCanvas(list[i])) fitCanvasSize(list[i]);
+    }
+  }
+
   function isOfficeCanvas(c) {
     if (!c || c.tagName !== 'CANVAS') return false;
     if (c.classList.contains('pa-office-fit')) return true;
     var r = c.getBoundingClientRect();
-    // 오피스 캔버스는 화면 폭을 거의 다 쓰는 큰 캔버스다(스프라이트·미니맵 제외)
-    if (r.width < 240 || r.height < 100) return false;
-    if (r.width < window.innerWidth * 0.6) return false;
-    return true;
+    // 오피스 캔버스 = 가장 큰 캔버스. (예전엔 '화면 폭의 60% 이상'을 요구해서,
+    //  사이드바·패널이 있는 좁은 창에서는 오피스를 못 찾아 원본의 '남은 공간 채우기'
+    //  크기 그대로 그려져 타일이 찌그러졌다)
+    if (r.width < 200 || r.height < 150) return false;
+    var biggest = 0;
+    var list = document.querySelectorAll('canvas');
+    for (var i = 0; i < list.length; i++) {
+      var rr = list[i].getBoundingClientRect();
+      biggest = Math.max(biggest, rr.width * rr.height);
+    }
+    return r.width * r.height >= biggest * 0.9;
   }
 
 
@@ -106,6 +153,7 @@
       if (host && !host.classList.contains('pa-office-host')) {
         host.classList.add('pa-office-host');
       }
+      fitCanvasSize(c);            // 비율을 지키는 크기로 직접 배치
     }
   }
 
