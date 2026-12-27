@@ -163,6 +163,27 @@ def restore_agents(seed: bool = True) -> int:
 
 
 
+
+def layout_payload(office) -> dict:
+    """UI 로 보내는 레이아웃(좌석·영역·카펫 포함). 적용 직후에도 원본과 같은 모양이 되게 한다.
+
+    OFFICE.layout.to_dict() 만 보내면 areas 가 비고 seats 가 없어서, 레이아웃을 바꾼 순간
+    캐릭터가 좌석을 잃고 한곳에 몰려 '사무실이 눌린' 것처럼 보였다.
+    """
+    raw = dict(office.layout_raw or {})
+    try:
+        d = office.layout.to_dict()
+    except Exception:
+        d = {}
+    for k, v in d.items():
+        if k in ("areas", "seats") and not v:
+            continue                      # 빈 값이면 raw 의 값을 살린다
+        raw[k] = v
+    raw["seats"] = list(office.seats or [])
+    raw.setdefault("carpets", [])
+    raw.setdefault("areas", [])
+    return raw
+
 def conversations_payload() -> list:
     """원본 왼쪽 사이드바(대화 목록)를 우리 직원·대화 기록으로 채운다.
 
@@ -283,10 +304,7 @@ def snapshot_original(office):
     for n, a in zip(ids, agents):
         lk = a.profile.look
         meta[str(n)] = {"palette": lk.palette, "repeat": lk.repeat, "seatId": a.seat_id}
-    lay = dict(office.layout_raw or {})
-    lay["seats"] = office.seats
-    lay.setdefault("carpets", [])
-    lay.setdefault("areas", [])
+    lay = layout_payload(office)
     # 사용자가 저장한 레이아웃·좌석이 있으면 그 값을 쓴다(재시작 후 유지)
     saved_lay = ui_settings.saved_layout()
     if isinstance(saved_lay, dict) and saved_lay.get("tiles"):
@@ -608,7 +626,7 @@ async def api_layout_apply(request: web.Request) -> web.Response:
     except Exception:
         pass
     (DATA / "layout.json").write_text(json.dumps(lay, ensure_ascii=False), "utf-8")
-    await broadcast([{"type": "layoutLoaded", "layout": OFFICE.layout.to_dict(), "changed": "select"}])
+    await broadcast([{"type": "layoutLoaded", "layout": layout_payload(OFFICE), "changed": "select"}])
     print("[레이아웃] '%s' 적용 (바닥 %d칸, 가구 %d개)" % (label, len(lay.get("tiles") or []), len(lay.get("furniture") or [])))
     return web.json_response({"ok": True, "applied": label, "tiles": len(lay.get("tiles") or []),
                               "furniture": len(lay.get("furniture") or []),
@@ -643,7 +661,7 @@ async def api_external_import(request: web.Request) -> web.Response:
                     OFFICE.layout_name = str(payload.get("layoutFile") or payload.get("name") or "가져온 레이아웃")
                 except Exception:
                     pass
-                await broadcast([{"type": "layoutLoaded", "layout": OFFICE.layout.to_dict(), "changed": "import"}])
+                await broadcast([{"type": "layoutLoaded", "layout": layout_payload(OFFICE), "changed": "import"}])
                 print("[레이아웃] %s 적용 (바닥 %d칸, 가구 %d개)" % (payload.get("layoutFile"),
                       len(getattr(OFFICE.layout, "tiles", []) or []), len(getattr(OFFICE.layout, "furniture", []) or [])))
             except Exception as exc:
@@ -1069,7 +1087,7 @@ async def static_any(request: web.Request) -> web.StreamResponse:
 
 
 async def api_layout(_: web.Request) -> web.Response:
-    return web.json_response(OFFICE.layout.to_dict(), dumps=lambda o: json.dumps(o, ensure_ascii=False))
+    return web.json_response(layout_payload(OFFICE), dumps=lambda o: json.dumps(o, ensure_ascii=False))
 
 
 

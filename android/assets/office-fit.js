@@ -21,7 +21,7 @@
   style.textContent = [
     /* 오피스 캔버스: 격자 비율 고정 + 가운데 정렬 */
     'canvas.pa-office-fit{',
-    '  aspect-ratio:' + COLS + ' / ' + ROWS + ' !important;',
+    '  aspect-ratio:var(--pa-office-ratio, ' + COLS + ' / ' + ROWS + ') !important;',
     '  width:auto !important;',
     '  height:100% !important;',
     '  max-width:100% !important;',
@@ -40,6 +40,28 @@
   if (!document.getElementById('pa-office-fit-style')) {
     (document.head || document.documentElement).appendChild(style);
   }
+
+
+  /*
+   * 레이아웃마다 칸 수가 다를 수 있으므로, 실제 레이아웃의 cols/rows 로 비율을 맞춘다.
+   * (예전에는 21:22 로 고정해서, 다른 크기의 레이아웃을 고르면 사무실이 눌려 보였다)
+   */
+  var ratioKey = '';
+  function syncRatio() {
+    fetch('/api/layout', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var cols = (j && (j.cols || (j.layout && j.layout.cols))) || COLS;
+        var rows = (j && (j.rows || (j.layout && j.layout.rows))) || ROWS;
+        var key = cols + 'x' + rows;
+        if (key === ratioKey) return;
+        ratioKey = key;
+        document.documentElement.style.setProperty('--pa-office-ratio', cols + ' / ' + rows);
+      })
+      .catch(function () {});
+  }
+  syncRatio();
+  setInterval(syncRatio, 3000);
 
   function isOfficeCanvas(c) {
     if (!c || c.tagName !== 'CANVAS') return false;
