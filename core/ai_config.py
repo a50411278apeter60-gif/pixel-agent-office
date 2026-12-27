@@ -60,7 +60,8 @@ def load() -> dict:
 
 def save(cfg: dict) -> dict:
     cur = load()
-    for k in ("provider", "base_url", "api_key", "model", "temperature", "max_tokens"):
+    for k in ("provider", "base_url", "api_key", "model", "temperature", "max_tokens",
+              "prompt_mode", "timeout"):
         if k in cfg and cfg[k] is not None:
             cur[k] = cfg[k]
     cur["base_url"] = str(cur.get("base_url") or "").rstrip("/")
