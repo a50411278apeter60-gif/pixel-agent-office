@@ -56,9 +56,9 @@
    * 넓은 데스크톱 창에서는 앱 전체를 휴대폰과 같은 한 줄 폭으로 가운데 놓는다.
    * (오피스·하단 막대·버튼 배치가 모바일과 같은 구성으로 보이게)
    */
-  var SHELL_MAX = 820;
+  var SHELL_MAX = 0;   // 0 = 제한 없음(원본처럼 전체 폭 사용)
   function shellFit() {
-    var wide = window.innerWidth >= SHELL_MAX + 120;
+    var wide = SHELL_MAX > 0 && window.innerWidth >= SHELL_MAX + 120;
     var el = document.querySelector('#root > div') || document.body.firstElementChild;
     if (!el || el.id === 'pa-dock') return;
     if (wide) {

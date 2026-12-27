@@ -162,6 +162,51 @@ def restore_agents(seed: bool = True) -> int:
     return len(OFFICE.agents)
 
 
+
+def conversations_payload() -> list:
+    """원본 왼쪽 사이드바(대화 목록)를 우리 직원·대화 기록으로 채운다.
+
+    원본은 Claude Code 세션 목록을 받지만, 우리 앱에는 직원별 대화가 있으므로
+    그 대화를 세션처럼 보여 준다(제목=마지막 사용자 메시지, 시각=파일 수정 시각).
+    """
+    chats = DATA / "chat"
+    out = []
+    for n, a in enumerate(OFFICE.agents.values(), 1):
+        f = chats / ("agent-%d.jsonl" % n)
+        if not f.is_file():
+            continue
+        try:
+            mtime = int(f.stat().st_mtime * 1000)
+        except Exception:
+            mtime = 0
+        title = ""
+        try:
+            lines = f.read_text("utf-8").splitlines()[-40:]
+            for line in reversed(lines):
+                j = json.loads(line)
+                if j.get("role") == "user" and str(j.get("text") or "").strip():
+                    title = str(j["text"]).strip().splitlines()[0][:60]
+                    break
+            if not title:
+                for line in reversed(lines):
+                    j = json.loads(line)
+                    if str(j.get("text") or "").strip():
+                        title = str(j["text"]).strip().splitlines()[0][:60]
+                        break
+        except Exception:
+            pass
+        look = getattr(a.profile, "look", None)
+        out.append({
+            "sessionId": "agent-%d" % n,
+            "title": title or ("%s · %s" % (a.profile.name, a.profile.role or "직원")),
+            "updatedAt": mtime,
+            "palette": getattr(look, "palette", (n - 1) % 7) if look else (n - 1) % 7,
+            "repeat": getattr(look, "repeat", 0) if look else 0,
+            "agentId": n,
+        })
+    out.sort(key=lambda c: c.get("updatedAt") or 0, reverse=True)
+    return [{"name": "프로젝트", "path": str(PROJECTS_DIR), "conversations": out}]
+
 def directories_payload() -> list:
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     return [{"name": "프로젝트", "path": str(PROJECTS_DIR), "source": "manual", "isRepo": False},
@@ -262,6 +307,7 @@ def snapshot_original(office):
         # 우리는 실제 셸 실행을 지원하므로 직원 추가를 열어 둔다.
         {"type": "terminalAvailability", "available": True},
         {"type": "directoriesLoaded", "directories": directories_payload()},
+        {"type": "conversationsLoaded", "directories": conversations_payload()},
         {"type": "existingAgents", "agents": ids, "agentMeta": meta, "directoryNames": {},
          "externalAgents": {str(i): False for i in ids},
          "nicknames": {str(n): a.profile.name for n, a in zip(ids, agents)}},
@@ -944,6 +990,22 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 await ws.send_str(json.dumps({"type": "error", "message": "JSON 파싱 실패"}))
                 continue
             t = payload.get("type")
+            # 왼쪽 대화 목록(사이드바)은 열릴 때마다 서버에 목록을 요청한다
+            if t == "requestConversations":
+                await ws.send_str(json.dumps(
+                    {"type": "conversationsLoaded", "directories": conversations_payload()},
+                    ensure_ascii=False))
+                continue
+            if t == "resumeConversation":
+                # 과거 대화 이어보기: 해당 직원의 대화를 화면에 띄우게 알린다
+                sid = str(payload.get("sessionId") or "")
+                try:
+                    aid = int(sid.split("-")[-1])
+                except Exception:
+                    aid = 0
+                if aid:
+                    await ws.send_str(json.dumps({"type": "agentSelected", "id": aid}, ensure_ascii=False))
+                continue
             if t == "launchAgent":
                 palette = payload.get("palette")
                 names = [n for n, _ in SEED_AGENTS]
