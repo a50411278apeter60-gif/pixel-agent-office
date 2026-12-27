@@ -76,13 +76,14 @@
     var boxH = box.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
     if (!boxW || !boxH) return;
     var raw = Math.min(boxW / layoutRatio.cols, boxH / layoutRatio.rows);
-    if (!(raw > 0)) return;
+    if (!(raw > 0.5)) return;
     /*
-     * 타일 배율은 반드시 '정수'여야 한다.
-     * 소수 배율(예: 40.75px)이면 캐릭터는 칸 경계에 스냅되지만 이름표는 소수 좌표에 그려져
-     * 캐릭터와 어긋난다(명찰 위치가 안 맞는 원인). 정수 배율이면 둘이 정확히 맞는다.
+     * 배율은 '공간을 꽉 채우는' 값으로 둔다(정수로 내리면 오피스가 작아져 빈 공간이 크게 남는다).
+     * 이름표가 어긋났던 진짜 원인은 배율의 소수 여부가 아니라
+     * '캔버스 CSS 크기와 내부 버퍼 크기가 달라' 생긴 왜곡이었다.
+     * 컨테이너와 캔버스 크기를 같게 유지하면 타일과 이름표가 같은 배율로 그려져 정렬된다.
      */
-    var scale = Math.max(1, Math.floor(raw));
+    var scale = raw;
     var w = Math.round(layoutRatio.cols * scale);
     var h = Math.round(layoutRatio.rows * scale);
     /*
