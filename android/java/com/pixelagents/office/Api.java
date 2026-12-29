@@ -357,7 +357,14 @@ public class Api {
         Map<String, String> cfg = new java.util.LinkedHashMap<String, String>();
         Map<String, String> saved = store.loadSettings();
         if (saved != null) cfg.putAll(saved);
-        AiChat.Result r = AiChat.send(store, cfg, system, text, store.readChat(agentId), 5, agentId);
+        AiChat.Result r = AgentGraph.run(store, cfg, system, text, store.readChat(agentId), AgentGraph.MAX_TOOL_CALLS, agentId);
+        if (r != null) {
+            int used = r.contextTokens > 0 ? r.contextTokens
+                    : (system == null ? 0 : system.length() / 2) + (text == null ? 0 : text.length() / 2)
+                      + (r.reply == null ? 0 : r.reply.length() / 2);
+            store.setContextTokens(agentId, used);
+            store.setAgentDir(agentId, Store.currentProjectDir(store), "main");
+        }
         if (r.ok()) {
             String reply = cleanReply(r.reply);
             // 코드가 그대로 말풍선에 붙지 않게: 파일로 저장하고 요약 + 파일 목록으로 바꾼다

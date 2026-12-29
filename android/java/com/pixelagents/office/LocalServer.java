@@ -543,6 +543,14 @@ public class LocalServer {
             } catch (Exception e) { /* 무시 */ }
         }
         out.add(storedAgentsLine());
+        // 이름표: 컨텍스트 게이지·작업 폴더·브랜치
+        try {
+            StringBuilder facts = new StringBuilder();
+            appendAgentFacts(facts, store.loadAgents());
+            for (String f : facts.toString().split("\n")) {
+                if (f.trim().length() > 0) out.add(f.trim());
+            }
+        } catch (Exception e) { /* 무시 */ }
         out.add(ExternalAssets.loadedMessage(store));
         // 저장해 둔 설정·카드 순서·영역 매핑을 복원한다
         String sl = UiSettings.loadedMessage(store);
@@ -604,6 +612,40 @@ public class LocalServer {
         return out.toString();
     }
 
+
+    /** 직원별 작업 폴더 이름(이름표·영역 드롭다운에 쓰인다). */
+    private String directoryNames(List<String[]> agents) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < agents.size(); i++) {
+            if (i > 0) sb.append(',');
+            String dir = store.projectDirOf(i + 1);
+            sb.append('"').append(i + 1).append("\":").append(Api.jstr(dir));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 이름표에 컨텍스트 사용량 게이지·폴더·브랜치를 띄우는 메시지들.
+     * 원본 프로토콜: agentContextUsage{id,contextTokens,maxContextTokens}, agentWorktreeChanged{id,worktree{name,branch}}.
+     */
+    private void appendAgentFacts(StringBuilder out, List<String[]> agents) {
+        int max = 8192;
+        String cfgMax = store.setting("max_context_tokens", "8192");
+        try { max = Integer.parseInt(cfgMax.trim()); } catch (Exception ignored) {}
+        for (int i = 0; i < agents.size(); i++) {
+            int id = i + 1;
+            int used = store.contextTokensOf(id);
+            out.append("{\"type\":\"agentContextUsage\",\"id\":").append(id)
+               .append(",\"contextTokens\":").append(used)
+               .append(",\"maxContextTokens\":").append(max).append("}\n");
+            String dir = store.projectDirOf(id);
+            String branch = store.branchOf(id);
+            out.append("{\"type\":\"agentWorktreeChanged\",\"id\":").append(id)
+               .append(",\"worktree\":{\"name\":").append(Api.jstr(dir))
+               .append(",\"branch\":").append(Api.jstr(branch)).append("}}\n");
+        }
+    }
+
     /** 저장된 직원 명단을 원본 프로토콜 모양(existingAgents)으로 만든다. */
     private String storedAgentsLine() {
         List<String[]> agents = store.loadAgents();
@@ -643,7 +685,7 @@ public class LocalServer {
             meta.append("}");
         }
         return "{\"type\":\"existingAgents\",\"agents\":[" + ids + "],\"agentMeta\":{" + meta +
-               "},\"directoryNames\":{},\"externalAgents\":{" + ext + "},\"nicknames\":{" + nick + "}}";
+               "},\"directoryNames\":{" + directoryNames(agents) + "},\"externalAgents\":{" + ext + "},\"nicknames\":{" + nick + "}}";
     }
 
     /** index.html 의 <head> 바로 뒤에 토큰을 심는다. 스크립트보다 먼저 실행되므로 확실하다. */

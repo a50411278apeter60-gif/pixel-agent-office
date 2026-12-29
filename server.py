@@ -184,6 +184,29 @@ def layout_payload(office) -> dict:
     raw.setdefault("areas", [])
     return raw
 
+
+def agent_label_facts(ids, agents) -> list:
+    """이름표용 메시지: 컨텍스트 사용량 게이지 + 작업 폴더·브랜치(원본 프로토콜)."""
+    out = []
+    try:
+        max_tokens = int((ai_config.load() or {}).get("max_context_tokens") or 8192)
+    except Exception:
+        max_tokens = 8192
+    for n, a in zip(ids, agents):
+        try:
+            used = int(getattr(a, "context_tokens", 0) or 0)
+        except Exception:
+            used = 0
+        if used <= 0:
+            used = len(prompts.build_system(a.profile.name, a.profile.role, n)) // 2
+        out.append({"type": "agentContextUsage", "id": n,
+                    "contextTokens": used, "maxContextTokens": max_tokens})
+        folder = getattr(a, "project_dir", None) or "project"
+        branch = getattr(a, "branch", None) or "main"
+        out.append({"type": "agentWorktreeChanged", "id": n,
+                    "worktree": {"name": folder, "branch": branch}})
+    return out
+
 def conversations_payload() -> list:
     """원본 왼쪽 사이드바(대화 목록)를 우리 직원·대화 기록으로 채운다.
 
@@ -330,6 +353,7 @@ def snapshot_original(office):
          "externalAgents": {str(i): False for i in ids},
          "nicknames": {str(n): a.profile.name for n, a in zip(ids, agents)}},
         {"type": "layoutLoaded", "layout": lay},
+        *agent_label_facts(ids, agents),
         {"type": "characterProfilesLoaded", "profiles": profiles_with_agent_names(office),
          "agentLooks": [{"id": int(n), "palette": m["palette"], "repeat": m["repeat"]} for n, m in meta.items()]},
         {"type": "areaMappingsLoaded", "mappings": {}},

@@ -31,6 +31,48 @@ public class Store {
     /** 권한 확인·설정 화면 이동에 쓰는 앱 컨텍스트. */
     public static Context CTX = null;
 
+
+    /* ── 이름표 정보(컨텍스트 사용량·작업 폴더·브랜치) ───────────── */
+
+    public String setting(String key, String def) {
+        Map<String, String> m = loadSettings();
+        String v = m.get(key);
+        return (v == null || v.trim().isEmpty()) ? def : v.trim();
+    }
+
+    public void putSetting(String key, String value) {
+        Map<String, String> m = loadSettings();
+        m.put(key, value == null ? "" : value);
+        saveSettings(m);
+    }
+
+    /** 직원의 현재 작업 폴더 이름(없으면 project). */
+    public String projectDirOf(int id) { return setting("agent_dir_" + id, "project"); }
+
+    /** 지금 프로젝트 폴더의 표시 이름(이름표에 뜨는 작업 폴더). */
+    public static String currentProjectDir(Store store) {
+        try { return store.projectDir().getName(); } catch (Exception e) { return "project"; }
+    }
+
+    public String branchOf(int id) { return setting("agent_branch_" + id, "main"); }
+
+    /** 마지막 요청에서 쓴 컨텍스트 토큰 수(모르면 최근 대화 길이로 추정). */
+    public int contextTokensOf(int id) {
+        String v = setting("agent_ctx_" + id, "");
+        try { if (!v.isEmpty()) return Integer.parseInt(v); } catch (Exception ignored) {}
+        int chars = 0;
+        List<String[]> hist = readChat(id);
+        for (String[] h : hist) if (h != null && h.length > 1 && h[1] != null) chars += h[1].length();
+        return Math.max(0, chars / 2);
+    }
+
+    public void setContextTokens(int id, int tokens) { putSetting("agent_ctx_" + id, String.valueOf(Math.max(0, tokens))); }
+
+    public void setAgentDir(int id, String dirName, String branch) {
+        if (dirName != null && !dirName.trim().isEmpty()) putSetting("agent_dir_" + id, dirName.trim());
+        if (branch != null && !branch.trim().isEmpty()) putSetting("agent_branch_" + id, branch.trim());
+    }
+
     public Store(Context ctx) {
         this(new File(ctx.getFilesDir(), "data"));
         CTX = ctx;

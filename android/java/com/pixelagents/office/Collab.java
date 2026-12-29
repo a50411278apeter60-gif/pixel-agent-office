@@ -400,7 +400,7 @@ final class Collab {
         st.appendChat(id, "user", "[" + nameOf(st, selfId > 0 ? selfId : 1) + "] " + message);
         Map<String, String> cfg = st.loadSettings();
         String system = Prompts.build(st, nameOf(st, id), roleOf(st, id), id);
-        AiChat.Result r = AiChat.send(st, cfg, system, message, st.readChat(id), 4, id);
+        AiChat.Result r = AgentGraph.run(st, cfg, system, message, st.readChat(id), AgentGraph.MAX_TOOL_CALLS, id);
         String reply = r.ok() ? Api.cleanReply(r.reply) : ("응답 실패: " + (r.error == null ? "알 수 없는 오류" : r.error));
         if (reply.length() == 0) reply = "확인했습니다.";
         st.appendChat(id, "assistant", reply);
@@ -438,7 +438,7 @@ final class Collab {
         setStatus(st, taskId, "running", null);
         Map<String, String> cfg = st.loadSettings();
         String system = Prompts.build(st, nameOf(st, t.agentId), roleOf(st, t.agentId), t.agentId);
-        AiChat.Result r = AiChat.send(st, cfg, system, t.desc, st.readChat(t.agentId), 5, t.agentId);
+        AiChat.Result r = AgentGraph.run(st, cfg, system, t.desc, st.readChat(t.agentId), AgentGraph.MAX_TOOL_CALLS, t.agentId);
         String reply = r.ok() ? Api.cleanReply(r.reply) : "";
         if (reply.length() == 0) {
             reply = r.ok() ? "업무를 진행했지만 정리된 답을 받지 못했습니다."

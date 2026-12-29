@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * AI 채팅 — 도구를 연속해서 쓴다(최대 5단계).
+ * AI 채팅 — 도구를 연속해서 쓴다(최대 80단계).
  *
  * 모델이 tool_calls 를 돌려주면 그 도구를 실제로 실행하고 결과를 role:tool 로 되돌려
  * 다시 묻는다. 최종 답이 나올 때까지 반복하고, 채팅에는 사람이 읽을 수 있는 글만 넣는다.
@@ -20,7 +20,7 @@ import java.util.Map;
  */
 final class AiChat {
 
-    static final int MAX_STEPS = 5;
+    static final int MAX_STEPS = 80;
     /** 모델에게 돌려주는 도구 출력의 최대 길이. */
     private static final int MAX_TOOL_TEXT = 4000;
 
@@ -29,6 +29,7 @@ final class AiChat {
         String error = null;
         List<Map<String, Object>> steps = new ArrayList<Map<String, Object>>();
         String model = "";
+        int contextTokens = 0;
         int status = 0;
         boolean ok() { return error == null; }
     }
