@@ -792,7 +792,9 @@ async def run_chat(aid: int, text: str) -> dict:
             await broadcast([{"type": "agentToolsClear", "id": aid}])
 
     await broadcast([{"type": "agentStatus", "id": aid, "status": "active"}])
-    res = await ai_config.chat_with_tools(msgs, _cfg, on_event=bubble, lite=_lite)
+    from core.agent_graph import run_agent_graph
+    res = await run_agent_graph(msgs, _cfg, on_event=bubble, lite=_lite,
+                               chat_with_tools=ai_config.chat_with_tools)
     await broadcast([{"type": "agentToolsClear", "id": aid},
                      {"type": "agentStatus", "id": aid, "status": "waiting"}])
     if res.get("ok"):

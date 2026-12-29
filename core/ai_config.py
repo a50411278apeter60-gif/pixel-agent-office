@@ -195,7 +195,7 @@ async def test(cfg: dict | None = None) -> dict:
 
 
 # ── 도구를 연속해서 쓰는 채팅 ────────────────────────────────
-MAX_STEPS = 5
+MAX_STEPS = 80
 
 
 # 서버가 채워 넣는다: 원본 pixel-agents 의 오피스 MCP 도구(McpTools)
@@ -346,6 +346,15 @@ def tool_activity(name: str, args: dict) -> str:
     short = path.replace("\\", "/").split("/")[-1] if path else ""
     cmd = pick("cmd", "command")
     n = name or "도구"
+    # 어떤 도구든 이름표에 빈 문구가 뜨지 않게: 알려진 이름이 없으면 사람 말로 만든다
+    if n in ("run_command", "run_python", "npm_install", "node_run", "pip_install"):
+        return "작업 실행 중" + (": " + cmd[:28] if cmd else "")
+    if n in ("git_status", "git_add_commit", "git_log", "git_push"):
+        return "깃 확인 중"
+    if n in ("dispatch_orders", "create_task", "complete_task", "list_tasks"):
+        return "업무 정리 중"
+    if n in ("talk_to_agent", "meeting"):
+        return "동료와 상의 중"
     if n in ("sys_cat", "read_file") or n.endswith("_read"):
         return "파일 읽는 중" + (": " + short if short else "")
     if n in ("write_file", "append_file", "sys_write") or n.endswith("_write"):
@@ -390,7 +399,7 @@ async def chat_with_tools(messages: list, cfg: dict | None = None, max_steps: in
     tools = tool_schema(lite=bool(lite))
     convo = normalize_messages(messages)
     steps = []
-    for _ in range(max(1, min(max_steps, MAX_STEPS))):
+    for _ in range(max(1, min(int(cfg.get("max_steps") or max_steps), MAX_STEPS))):
         body = {"model": model, "messages": convo,
                 "temperature": float(cfg.get("temperature", 0.7)),
                 "max_tokens": int(cfg.get("max_tokens", 1024))}
