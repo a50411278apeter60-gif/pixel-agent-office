@@ -37,11 +37,14 @@ echo "[3/6] 리소스 링크 + assets 패키징"
   --manifest AndroidManifest.xml -A assets --java "$OUT/gen" "$OUT/res.zip"
 
 echo "[4/6] 자바 컴파일"
-"$JAVA_HOME/bin/javac" -source 8 -target 8 -bootclasspath "$PLATFORM" \
-  -d "$OUT/obj" $(find "$OUT/gen" java -name '*.java') 2>&1 | grep -v "bootstrap class path" || true
+LIBCP=$(ls libs/*.jar 2>/dev/null | tr '\n' ':')
+"$JAVA_HOME/bin/javac" -nowarn -source 8 -target 8 -bootclasspath "$PLATFORM" \
+  -cp "$LIBCP" -d "$OUT/obj" $(find "$OUT/gen" java -name '*.java') 2>&1 | grep -v "bootstrap class path" || true
 
 echo "[5/6] dex 변환"
-"$BT/d8" --lib "$PLATFORM" --output "$OUT/dex" $(find "$OUT/obj" -name '*.class')
+# 라이브러리 jar(LangGraph4j 등)까지 함께 dex 로 만든다(ART 는 classes2.dex 도 그대로 읽는다)
+"$BT/d8" --min-api 24 --lib "$PLATFORM" --output "$OUT/dex" \
+  $(find "$OUT/obj" -name '*.class') $(ls libs/*.jar 2>/dev/null | tr '\n' ' ')
 
 echo "[6/7] classes.dex 삽입"
 python3 - "$OUT" <<'PYDEX'
