@@ -42,8 +42,9 @@ LIBCP=$(ls libs/*.jar 2>/dev/null | tr '\n' ':')
   -cp "$LIBCP" -d "$OUT/obj" $(find "$OUT/gen" java -name '*.java') 2>&1 | grep -v "bootstrap class path" || true
 
 echo "[5/6] dex 변환"
-# 라이브러리 jar(LangGraph4j 등)까지 함께 dex 로 만든다(ART 는 classes2.dex 도 그대로 읽는다)
-"$BT/d8" --min-api 24 --lib "$PLATFORM" --output "$OUT/dex" \
+# 라이브러리 jar(JGraphT)까지 함께 dex 로 만든다. 매니페스트 minSdk(21)와 같은 --min-api 21 이어야
+# dex 포맷이 035 로 나와 모든 기기에서 로드된다(24 로 만들면 037 이라 앱이 시작 단계에서 죽는다)
+"$BT/d8" --min-api 21 --lib "$PLATFORM" --output "$OUT/dex" \
   $(find "$OUT/obj" -name '*.class') $(ls libs/*.jar 2>/dev/null | tr '\n' ' ')
 
 echo "[6/7] classes.dex 삽입"

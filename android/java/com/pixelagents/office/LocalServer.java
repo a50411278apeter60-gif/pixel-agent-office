@@ -630,16 +630,26 @@ public class LocalServer {
      */
     private void appendAgentFacts(StringBuilder out, List<String[]> agents) {
         int max = 8192;
-        String cfgMax = store.setting("max_context_tokens", "8192");
-        try { max = Integer.parseInt(cfgMax.trim()); } catch (Exception ignored) {}
+        // 설정 파일을 매번 다시 읽지 않는다(스냅샷마다 파일 IO 가 쌓여 화면이 멈추던 원인)
+        Map<String, String> settings;
+        try { settings = store.loadSettings(); } catch (Exception e) { settings = null; }
+        String cfgMax = settings == null ? null : settings.get("max_context_tokens");
+        try { if (cfgMax != null) max = Integer.parseInt(cfgMax.trim()); } catch (Exception ignored) {}
+        if (max <= 0) max = 8192;
         for (int i = 0; i < agents.size(); i++) {
             int id = i + 1;
-            int used = Math.min(store.contextTokensOf(id), max);
+            int used;
+            try { used = Math.min(store.contextTokensOf(id), max); } catch (Exception e) { used = 0; }
             out.append("{\"type\":\"agentContextUsage\",\"id\":").append(id)
                .append(",\"contextTokens\":").append(used)
                .append(",\"maxContextTokens\":").append(max).append("}\n");
-            String dir = store.projectDirOf(id);
-            String branch = store.branchOf(id);
+            String dir = "project", branch = "main";
+            try {
+                String d = settings == null ? null : settings.get("agent_dir_" + id);
+                String b = settings == null ? null : settings.get("agent_branch_" + id);
+                if (d != null && !d.trim().isEmpty()) dir = d.trim();
+                if (b != null && !b.trim().isEmpty()) branch = b.trim();
+            } catch (Exception ignored) {}
             out.append("{\"type\":\"agentWorktreeChanged\",\"id\":").append(id)
                .append(",\"worktree\":{\"name\":").append(Api.jstr(dir))
                .append(",\"branch\":").append(Api.jstr(branch)).append("}}\n");

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.pixelagents.office"
-    android:versionCode="34"
-    android:versionName="4.4">
+    android:versionCode="65"
+    android:versionName="5.27">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 결과물 파일 저장: API 30+ 는 모든 파일 접근, 그 이하는 저장소 런타임 권한 -->

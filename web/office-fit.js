@@ -13,6 +13,23 @@
 (function () {
   'use strict';
 
+  /*
+   * 안전장치: 이 스크립트는 원본 앱 위에 얹는 보조 기능이다.
+   * 어떤 이유로든 예외가 반복되면 스스로 멈춰 원본 화면이 그려지는 것을 방해하지 않는다.
+   */
+  var failCount = 0;
+  var disabled = false;
+  function safe(fn) {
+    return function () {
+      if (disabled) return;
+      try { return fn.apply(this, arguments); }
+      catch (e) {
+        failCount += 1;
+        if (failCount >= 5) { disabled = true; try { console.warn('[office-fit] 비활성화:', e && e.message); } catch (x) {} }
+      }
+    };
+  }
+
   var COLS = 21;
   var ROWS = 22;
 
@@ -62,10 +79,34 @@
       .catch(function () {});
   }
   syncRatio();
-  setInterval(syncRatio, 3000);
+  setInterval(function () { if (!disabled) syncRatio(); }, 3000);
 
+
+
+  /*
+   * 캔버스 크기를 바꾼 뒤 앱이 내부 버퍼를 다시 재도록 resize 를 한 번 알린다.
+   * 단, resize 가 또 크기 변화를 일으켜 되먹임(무한 루프)이 되지 않도록
+   *  - 같은 크기에는 다시 알리지 않고
+   *  - 전체 6회까지만 알린다.
+   */
+  var remindTimer = null;
+  var remindCount = 0;
+  var remindKey = '';
+  function scheduleReminder(key) {
+    if (key && key === remindKey) return;
+    if (remindCount >= 6) return;
+    remindKey = key || '';
+    remindCount += 1;
+    if (remindTimer) clearTimeout(remindTimer);
+    remindTimer = setTimeout(function () {
+      remindTimer = null;
+      try { window.dispatchEvent(new Event('resize')); } catch (e) { /* 무시 */ }
+    }, 150);
+  }
 
   /* 비율을 지키는 최대 크기로 캔버스를 직접 배치한다(찌그러짐 방지) */
+
+
   var layoutRatio = { cols: COLS, rows: ROWS };
   function fitCanvasSize(c) {
     var host = c.parentElement;
@@ -99,7 +140,7 @@
     host.style.setProperty('flex', '0 0 auto', 'important');
     c.style.setProperty('width', '100%', 'important');
     c.style.setProperty('height', '100%', 'important');
-    scheduleReminder();
+    scheduleReminder(key);
   }
 
   function fitAll() {
@@ -167,7 +208,7 @@
   function schedule() {
     if (pending) return;
     pending = true;
-    setTimeout(function () { pending = false; try { fit(); shellFit(); } catch (e) { /* 무시 */ } }, 60);
+    setTimeout(safe(function () { pending = false; fit(); shellFit(); }), 60);
   }
 
   window.addEventListener('resize', schedule);
@@ -175,6 +216,6 @@
   document.addEventListener('DOMContentLoaded', schedule);
   schedule(); shellFit();
   // 캔버스는 React 가 다시 만들 수 있으므로 주기적으로도 확인한다(가벼운 작업)
-  setInterval(function () { fit(); shellFit(); }, 1000);
+  setInterval(safe(function () { fit(); shellFit(); }), 1000);
   window.__paOfficeFit = fit;
 })();

@@ -30,6 +30,8 @@ final class AgentGraph {
 
     static final int MAX_TOOL_CALLS = 80;
     static final int MAX_VERIFY_RETRIES = 2;
+    /** 그래프 전체 시간 상한(이 시간을 넘으면 지금까지의 답으로 끝낸다 → 화면 멈춤 방지). */
+    static final long MAX_GRAPH_MS = 8L * 60L * 1000L;
 
     private static final Set<String> WRITE_TOOLS = new LinkedHashSet<String>();
     private static final Set<String> EXEC_TOOLS = new LinkedHashSet<String>();
@@ -141,7 +143,9 @@ final class AgentGraph {
 
         String node = "START";
         int guard = 0;
+        final long started = System.currentTimeMillis();
         while (!"END".equals(node) && guard++ < 40) {
+            if (System.currentTimeMillis() - started > MAX_GRAPH_MS) break;
             if ("model".equals(node)) {
                 AiChat.Result r = AiChat.send(store, cfg, system, st.userText, convo, limit, agentId);
                 if (r == null) {
