@@ -198,7 +198,14 @@ def agent_label_facts(ids, agents) -> list:
         except Exception:
             used = 0
         if used <= 0:
-            used = len(prompts.build_system(a.profile.name, a.profile.role, n)) // 2
+            try:
+                _lite = ai_config.prompt_mode(ai_config.load()) == "lite"
+            except Exception:
+                _lite = False
+            _sys = (prompts.build_system_lite(a.profile.name, a.profile.role, n) if _lite
+                    else prompts.build_system(a.profile.name, a.profile.role, n))
+            used = len(_sys) // 2
+        used = max(0, min(used, max_tokens))
         out.append({"type": "agentContextUsage", "id": n,
                     "contextTokens": used, "maxContextTokens": max_tokens})
         folder = getattr(a, "project_dir", None) or "project"

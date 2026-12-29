@@ -634,7 +634,7 @@ public class LocalServer {
         try { max = Integer.parseInt(cfgMax.trim()); } catch (Exception ignored) {}
         for (int i = 0; i < agents.size(); i++) {
             int id = i + 1;
-            int used = store.contextTokensOf(id);
+            int used = Math.min(store.contextTokensOf(id), max);
             out.append("{\"type\":\"agentContextUsage\",\"id\":").append(id)
                .append(",\"contextTokens\":").append(used)
                .append(",\"maxContextTokens\":").append(max).append("}\n");
